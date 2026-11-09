@@ -2,6 +2,180 @@
 Changelog for package autoware_lidar_centerpoint
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(autoware_lidar_centerpoint): reject point clouds with an unexpected point_step (`#13313 <https://github.com/autowarefoundation/autoware_universe/issues/13313>`_)
+  The voxel generator reinterpret_casts the cloud to a 16-byte InputPointType but
+  nothing validated the layout, so any other point type was read at the wrong
+  stride, producing detections from misread data with no error.
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* fix(autoware_lidar_centerpoint): use voxel_size_y when scaling y position variance (`#12992 <https://github.com/autowarefoundation/autoware_universe/issues/12992>`_)
+* refactor(autoware_lidar_centerpoint)!: scope model params to the manifest and check its version (`#13211 <https://github.com/autowarefoundation/autoware_universe/issues/13211>`_)
+  * refactor(autoware_lidar_centerpoint)!: scope model params to the manifest and check its version
+  yaw_norm_thresholds is indexed by the predicted class in the postprocess
+  kernel, so its length and order follow model_params.class_names. It moves
+  from centerpoint_common.param.yaml into the model manifest and is now
+  checked against the class list.
+  The manifest declares its version, and the node accepts major version 4
+  from minor version 1 upward, so a bundle that predates the manifest layout
+  fails with an actionable message instead of an uninitialized parameter.
+  Also adds a schema for detection_class_remapper.param.yaml, renders the
+  common and remapper parameter tables from the schemas, and makes the launch
+  file default to the base variant.
+  Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  * remove copied ml package config
+  * style(pre-commit): autofix
+  * refactor(lidar_centerpoint): enhance version checking with model path context and update documentation
+  ---------
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(lidar_centerpoint): replace NMS with perception_utils::IouBevNms (`#13177 <https://github.com/autowarefoundation/autoware_universe/issues/13177>`_)
+  refactor: replace NMS with perception_utils::IouBevNms
+* docs: replace retired model hosting URLs with Hugging Face links (`#13204 <https://github.com/autowarefoundation/autoware_universe/issues/13204>`_)
+  * docs: replace retired model hosting URLs with Hugging Face links
+  The model artifacts moved from awf.ml.dev.web.auto and the
+  autoware-files S3 bucket to Hugging Face repositories under the
+  AutowareFoundation org (`autowarefoundation/autoware#7223 <https://github.com/autowarefoundation/autoware/issues/7223>`_). The READMEs
+  still pointed manual downloads at the old hosts, and the yabloc README
+  still gave wget instructions for the retired archive.
+  The two dataset links on the S3 bucket stay: the bucket keeps serving
+  datasets, maps and rosbags. Only the model objects are retired.
+  The centerpoint v0 and v1 files were never migrated and stop being
+  distributed, so their changelog rows lose the download links.
+  * docs: name the ML package configs in the model download notes
+  The launch files read transfusion_ml_package.param.yaml and
+  ml_package_camera_streampetr.param.yaml from the model directory. The
+  download notes did not name them, so a manual download missed two
+  required files.
+  ---------
+* refactor(autoware_lidar_centerpoint)!: consume per-variant model folders via a model manifest (`#13087 <https://github.com/autowarefoundation/autoware_universe/issues/13087>`_)
+* refactor(autoware_universe): use autoware_ament_auto_package in perception DNN packages (`#12277 <https://github.com/autowarefoundation/autoware_universe/issues/12277>`_)
+  Co-authored-by: github-actions <github-actions@github.com>
+  Co-authored-by: Taekjin LEE <taekjin.lee@tier4.jp>
+* fix(autoware_lidar_centerpoint): sync parameter schemas with actual node parameters (`#12949 <https://github.com/autowarefoundation/autoware_universe/issues/12949>`_)
+  * fix(autoware_lidar_centerpoint): fix schema filename and sync with current parameters
+  * fix(autoware_lidar_centerpoint): keep centerpoint schema excluded from CI due to basename collision
+  ---------
+* Contributors: Gabriel Manalu, Kotaro Uetake, Max Schmeller, Mete Fatih Cırıt, Ryohsuke Mitsudome, Taekjin LEE, Vishal Chauhan
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat: default artifact paths to ~/autoware_data/ml_models (`#12523 <https://github.com/mitsudome-r/autoware_universe/issues/12523>`_)
+  feat(launches,configs): default artifact paths to ~/autoware_data/ml_models
+  Roll every per-package `data_path` / `model_path` launch-arg default
+  from `$(env HOME)/autoware_data[/...]` to
+  `$(env HOME)/autoware_data/ml_models[/...]` so standalone universe
+  launches resolve artifacts under the new `~/autoware_data/ml_models/`
+  layout (`autowarefoundation/autoware#7068 <https://github.com/autowarefoundation/autoware/issues/7068>`_).
+  When invoked through autoware_launch the parent overrides cascade and
+  already pin the new root (`autowarefoundation/autoware_launch#1835 <https://github.com/autowarefoundation/autoware_launch/issues/1835>`_); this
+  commit closes the gap for users who launch a perception / localization /
+  sensing / planning component directly with `ros2 launch <pkg>`.
+  22 launch files updated (one-line default change each):
+  - e2e/autoware_tensorrt_vad/launch/vad_carla_tiny.launch.xml
+  - localization/yabloc/yabloc_pose_initializer/launch/yabloc_pose_initializer.launch.xml
+  - perception/autoware_bevfusion/launch/bevfusion.launch.xml
+  - perception/autoware_camera_streampetr/launch/streampetr.launch.xml
+  - perception/autoware_image_projection_based_fusion/launch/pointpainting_fusion.launch.xml
+  - perception/autoware_lidar_apollo_instance_segmentation/launch/lidar_apollo_instance_segmentation.launch.xml
+  - perception/autoware_lidar_centerpoint/launch/lidar_centerpoint.launch.xml
+  - perception/autoware_lidar_frnet/launch/lidar_frnet.launch.xml
+  - perception/autoware_lidar_transfusion/launch/lidar_transfusion.launch.xml
+  - perception/autoware_ptv3/launch/ptv3.launch.xml
+  - perception/autoware_shape_estimation/launch/shape_estimation.launch.xml
+  - perception/autoware_simpl_prediction/launch/simpl.launch.xml
+  - perception/autoware_tensorrt_bevdet/launch/tensorrt_bevdet.launch.xml
+  - perception/autoware_tensorrt_bevformer/launch/bevformer.launch.xml
+  - perception/autoware_tensorrt_yolox/launch/{yolox_traffic_light_detector,yolox_tiny,yolox_s_plus_opt}.launch.xml
+  - perception/autoware_traffic_light_classifier/launch/{car,pedestrian}_traffic_light_classifier.launch.xml
+  - perception/autoware_traffic_light_fine_detector/launch/traffic_light_fine_detector.launch.xml
+  - planning/autoware_diffusion_planner/launch/diffusion_planner.launch.xml
+  - sensing/autoware_calibration_status_classifier/launch/calibration_status_classifier.launch.xml
+  Drive-by README and test fixes:
+  - e2e/autoware_tensorrt_vad/{README.md,docs/design.md}: also migrate the
+  `$HOME/autoware_map/Town01` examples to `$HOME/autoware_data/maps/Town01`.
+  - localization/yabloc/{README.md,yabloc_pose_initializer/README.md}: also
+  migrate `$HOME/autoware_map/sample-map-rosbag` to
+  `$HOME/autoware_data/maps/demos/sample-map-rosbag`.
+  - control/autoware_smart_mpc_trajectory_follower/README.md: migrate the
+  `map_path:=$HOME/autoware_map/sample-map-planning` example to
+  `$HOME/autoware_data/maps/demos/sample-map-planning`.
+  - simulator/autoware_carla_interface/README.md: migrate every
+  `$HOME/autoware_map/Town01/...` reference to
+  `$HOME/autoware_data/maps/Town01/...`.
+  - perception/{autoware_bevfusion,autoware_image_projection_based_fusion,autoware_lidar_centerpoint,autoware_tensorrt_bevformer}/README.md: copy-paste examples updated to `~/autoware_data/ml_models/<pkg>`.
+  - perception/autoware_camera_streampetr/config/ml_package_camera_streampetr.param.yaml: header comment updated.
+  - planning/autoware_diffusion_planner/README.md: prerequisites snippet updated.
+  - sensing/autoware_calibration_status_classifier/test/{test_model_inference,test_calibration_status_classifier}.cpp: hardcoded fallback ONNX path updated.
+  Users on the legacy layout can pin the old root with
+  `data_path:=$HOME/autoware_data` (or the per-package equivalent) on the
+  command line.
+  Refs: https://github.com/autowarefoundation/autoware/issues/7068
+* perf(lidar_centerpoint): remove unnecessary atomic functions from lidar_centerpoint (`#12419 <https://github.com/mitsudome-r/autoware_universe/issues/12419>`_)
+  Remove uncecessary atomic functions from lidar-centerpoint.
+  Co-authored-by: Amadeusz Szymko <amadeusz.szymko.2@tier4.jp>
+* chore(perception): move perception node configuration file to each package (`#12440 <https://github.com/mitsudome-r/autoware_universe/issues/12440>`_)
+  move perception node configuration file to each package
+* feat(autoware_lidar_centerpoint): restore Turing arch compatibility (`#12209 <https://github.com/mitsudome-r/autoware_universe/issues/12209>`_)
+* feat(autoware_lidar_centerpoint): cuda 12.0 build compatibility (`#12184 <https://github.com/mitsudome-r/autoware_universe/issues/12184>`_)
+  feat(autoware_lidar_centerpoint): CUDA 12.0+ build compatibility
+* Contributors: Amadeusz Szymko, Mete Fatih Cırıt, Taekjin LEE, github-actions, nishikawa-masaki
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(autoware_lidar_centerpoint): add distance-based confidence thresholds to CenterPoint (`#12026 <https://github.com/autowarefoundation/autoware_universe/issues/12026>`_)
+  * Add temp
+  * Add score_threshold_upper and score_thresholds to CenterPoint postprocessing
+  * Fix naming errors
+  * Revert changes in roi_cluster_fusion_pipeline
+  * Revert changes in roi_cluster_fusion markdown
+  * Revert changes in image_projection_based_fusion
+  * Update score_threshold configs in pointpainting_fusion
+  * Remove unnecessary comments
+  * Update float class_score_threshold to const float
+  * Update autoware_lidar_centerpoint readme
+  * Remove param_version from configs
+  * Return postprocessing of boxes if label == -1
+  * Add the checking of score_upper_bounds greater than 0
+  * Update score_threshold values to class-wise distance
+  * Fix pointpainting class-wise distance thresholds
+  * Update centerpoint params in README by json_to_markdown
+  * Update docstring comment in centerpoint postprocess
+  * style(pre-commit): autofix
+  * Rename configs to detection_score_thresholds with distance_bin_upper_limits and min_confidence_scores
+  * Update schema docstring
+  * Resolve missing distance_bin_upper_limits\_ in CenterPointConfig
+  * Update pointpainting ml package schema
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* feat(autoware_lidar_centerpoint): update nvcc flags (`#12049 <https://github.com/autowarefoundation/autoware_universe/issues/12049>`_)
+* feat!: remove ROS 2 Galactic codes (`#11905 <https://github.com/autowarefoundation/autoware_universe/issues/11905>`_)
+* chore(autoware_lidar_centerpoint): remove cudnn dependency (`#11885 <https://github.com/autowarefoundation/autoware_universe/issues/11885>`_)
+* Contributors: Amadeusz Szymko, Kok Seang Tan, Ryohsuke Mitsudome
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* fix(lidar_centerpoint): correct index check in shufflePoints_kernel (`#11711 <https://github.com/autowarefoundation/autoware_universe/issues/11711>`_)
+  fix(lidar_centerpoint): correct index check in shufflePoints_kernel function
+* fix(centerpoint): fix insufficient buffer clearing (`#11675 <https://github.com/autowarefoundation/autoware_universe/issues/11675>`_)
+  * fix(lidar_centerpoint): clear auxiliary points buffer in preprocessing
+  * fix(centerpoint_trt): move cudaStreamCreate to constructor initialization
+  ---------
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE, jakor97
+
+0.48.0 (2025-11-18)
+-------------------
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 * feat(autoware_lidar_centerpoint): add class-wise confidence thresholds to CenterPoint (`#10881 <https://github.com/autowarefoundation/autoware_universe/issues/10881>`_)

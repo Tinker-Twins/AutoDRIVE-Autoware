@@ -14,12 +14,7 @@
 
 #include "autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp"
 
-#include "autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp"
 #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
-
-#include <pcl_ros/transforms.hpp>
-
-#include <pcl_conversions/pcl_conversions.h>
 
 #include <iomanip>
 #include <list>
@@ -51,7 +46,7 @@ void PointCloudConcatenateDataSynchronizerComponentTemplated<
         replace_sync_topic_name_postfix(topic, params_.synchronized_pointcloud_postfix);
       auto publisher = this->create_publisher<sensor_msgs::msg::PointCloud2>(
         new_topic, rclcpp::SensorDataQoS().keep_last(params_.maximum_queue_size));
-      topic_to_transformed_cloud_publisher_map_.insert({topic, publisher});
+      topic_to_transformed_cloud_publisher_map_.emplace(topic, publisher);
     }
   }
 

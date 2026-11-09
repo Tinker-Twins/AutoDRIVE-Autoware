@@ -15,6 +15,7 @@
 #include "autoware/lidar_centerpoint/node.hpp"
 
 #include "autoware/lidar_centerpoint/centerpoint_config.hpp"
+#include "autoware/lidar_centerpoint/ml_package_version.hpp"
 #include "autoware/lidar_centerpoint/preprocess/pointcloud_densification.hpp"
 #include "autoware/lidar_centerpoint/ros_utils.hpp"
 #include "autoware/lidar_centerpoint/utils.hpp"
@@ -22,41 +23,46 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <pcl_ros/transforms.hpp>
+#include <rclcpp/parameter_map.hpp>
 
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+
+#include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
-
-#ifdef ROS_DISTRO_GALACTIC
-#include <tf2_geometry_msgs/tf2_geometry_msgs.h>
-#else
-#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#endif
 
 namespace autoware::lidar_centerpoint
 {
 LidarCenterPointNode::LidarCenterPointNode(const rclcpp::NodeOptions & node_options)
 : Node("lidar_center_point", node_options), tf_buffer_(this->get_clock())
 {
-  const std::vector<double> score_thresholds_double =
-    this->declare_parameter<std::vector<double>>("post_process_params.score_thresholds");
-  const std::vector<float> score_thresholds(
-    score_thresholds_double.begin(), score_thresholds_double.end());
+  // weight file entries are file names relative to model_path; absolute paths pass through
+  const std::filesystem::path model_path(this->declare_parameter<std::string>("model_path", ""));
+  check_ml_package_version(
+    this->declare_parameter<std::string>("version", ""), model_path.string());
+
   const float circle_nms_dist_threshold = static_cast<float>(
     this->declare_parameter<double>("post_process_params.circle_nms_dist_threshold"));
-  const auto yaw_norm_thresholds =
-    this->declare_parameter<std::vector<double>>("post_process_params.yaw_norm_thresholds");
   const std::string densification_world_frame_id =
     this->declare_parameter<std::string>("densification_params.world_frame_id");
   const int densification_num_past_frames =
     this->declare_parameter<int>("densification_params.num_past_frames");
   const std::string trt_precision = this->declare_parameter<std::string>("trt_precision");
   const std::size_t cloud_capacity = this->declare_parameter<std::int64_t>("cloud_capacity");
-  const std::string encoder_onnx_path = this->declare_parameter<std::string>("encoder_onnx_path");
+  const auto resolve_path = [&model_path](const std::string & file) {
+    const std::filesystem::path path(file);
+    return path.is_absolute() ? path.string() : (model_path / path).string();
+  };
+  const std::string encoder_onnx_path =
+    resolve_path(this->declare_parameter<std::string>("encoder_onnx_path"));
   const std::string encoder_engine_path =
-    this->declare_parameter<std::string>("encoder_engine_path");
-  const std::string head_onnx_path = this->declare_parameter<std::string>("head_onnx_path");
-  const std::string head_engine_path = this->declare_parameter<std::string>("head_engine_path");
+    resolve_path(this->declare_parameter<std::string>("encoder_engine_path"));
+  const std::string head_onnx_path =
+    resolve_path(this->declare_parameter<std::string>("head_onnx_path"));
+  const std::string head_engine_path =
+    resolve_path(this->declare_parameter<std::string>("head_engine_path"));
   class_names_ = this->declare_parameter<std::vector<std::string>>("model_params.class_names");
   has_twist_ = this->declare_parameter<bool>("model_params.has_twist");
   const std::size_t point_feature_size = static_cast<std::size_t>(
@@ -71,10 +77,94 @@ LidarCenterPointNode::LidarCenterPointNode(const rclcpp::NodeOptions & node_opti
     this->declare_parameter<std::int64_t>("model_params.downsample_factor"));
   const std::size_t encoder_in_feature_size = static_cast<std::size_t>(
     this->declare_parameter<std::int64_t>("model_params.encoder_in_feature_size"));
-  const auto allow_remapping_by_area_matrix =
-    this->declare_parameter<std::vector<int64_t>>("allow_remapping_by_area_matrix");
-  const auto min_area_matrix = this->declare_parameter<std::vector<double>>("min_area_matrix");
-  const auto max_area_matrix = this->declare_parameter<std::vector<double>>("max_area_matrix");
+  const auto yaw_norm_thresholds =
+    this->declare_parameter<std::vector<double>>("model_params.yaw_norm_thresholds");
+  if (yaw_norm_thresholds.size() != class_names_.size()) {
+    throw std::invalid_argument(
+      "The number of yaw_norm_thresholds is not equal to the number of classes");
+  }
+  // class remapper matrices are loaded from the file referenced in the model manifest
+  const std::string class_remapper_param_path =
+    resolve_path(this->declare_parameter<std::string>("class_remapper_param_path"));
+  std::vector<int64_t> allow_remapping_by_area_matrix;
+  std::vector<double> min_area_matrix;
+  std::vector<double> max_area_matrix;
+  if (!std::filesystem::exists(class_remapper_param_path)) {
+    throw std::invalid_argument("Class remapper file not found: " + class_remapper_param_path);
+  }
+  try {
+    for (const auto & entry : rclcpp::parameter_map_from_yaml_file(class_remapper_param_path)) {
+      for (const auto & param : entry.second) {
+        if (param.get_name() == "allow_remapping_by_area_matrix") {
+          allow_remapping_by_area_matrix = param.as_integer_array();
+        } else if (param.get_name() == "min_area_matrix") {
+          min_area_matrix = param.as_double_array();
+        } else if (param.get_name() == "max_area_matrix") {
+          max_area_matrix = param.as_double_array();
+        }
+      }
+    }
+  } catch (const std::exception & e) {
+    throw std::invalid_argument(
+      "Failed to parse class remapper file: " + class_remapper_param_path + " (" + e.what() + ")");
+  }
+  // matrices are indexed by ObjectClassification label on both axes
+  if (
+    allow_remapping_by_area_matrix.empty() || min_area_matrix.empty() || max_area_matrix.empty()) {
+    throw std::invalid_argument(
+      "Class remapper matrices must be non-empty: " + class_remapper_param_path);
+  }
+
+  // Distance-based score thresholds
+  const std::vector<double> distance_bin_upper_limits_double =
+    this->declare_parameter<std::vector<double>>(
+      "model_params.detection_score_thresholds.distance_bin_upper_limits", std::vector<double>{});
+  // Must set at least one upper bound
+  if (distance_bin_upper_limits_double.empty()) {
+    throw std::invalid_argument("The number of upper bounds must be at least one");
+  }
+  const std::vector<float> distance_bin_upper_limits(
+    distance_bin_upper_limits_double.begin(), distance_bin_upper_limits_double.end());
+
+  // Create empty vector of thresholds for each class * number of upper bounds
+  std::vector<float> score_thresholds =
+    std::vector<float>(class_names_.size() * distance_bin_upper_limits.size(), 0.0);
+  int current_class_index = 0;
+  for (const auto & class_name : class_names_) {
+    // Construct the parameter path (e.g., "model_params.score_thresholds.CAR")
+    std::string param_path =
+      "model_params.detection_score_thresholds.min_confidence_scores." + class_name;
+
+    // Declare it. If the number of thresholds is not equal to the number of upper bounds, throw an
+    // error
+    auto class_score_thresholds =
+      this->declare_parameter<std::vector<double>>(param_path, std::vector<double>{});
+    if (class_score_thresholds.size() != distance_bin_upper_limits.size()) {
+      throw std::invalid_argument(
+        "The number of thresholds for " + class_name +
+        " is not equal to the number of upper bounds");
+    }
+
+    // Move it to the correct position in the 1d-vector score_thresholds, where the order is number
+    // of classes * number of upper bounds
+    int current_upper_bound_index = 0;
+    for (auto class_score_threshold : class_score_thresholds) {
+      // The index is the current class index + the current upper bound index * the number of
+      // classes since score thresholds for the same class are in the same column For example, #
+      // CAR, TRUCK, BUS, BICYCLE, PEDESTRIAN
+      // [
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 0-50m
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 50.0-90m
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 90.0-121.0m
+      //  0.35, 0.35, 0.35, 0.35, 0.35    # 121.0-200.0m
+      // ]
+      auto score_threshold_index =
+        current_class_index + current_upper_bound_index * class_names_.size();
+      score_thresholds[score_threshold_index] = class_score_threshold;
+      current_upper_bound_index++;
+    }
+    current_class_index++;
+  }
 
   // Set up logger name
   this->logger_name_ = this->declare_parameter<std::string>("logger_name", "lidar_centerpoint");
@@ -83,10 +173,10 @@ LidarCenterPointNode::LidarCenterPointNode(const rclcpp::NodeOptions & node_opti
     allow_remapping_by_area_matrix, min_area_matrix, max_area_matrix);
 
   {
-    NMSParams p;
-    p.search_distance_2d_ =
+    perception_utils::IouBevNmsParams p;
+    p.search_distance_2d =
       this->declare_parameter<double>("post_process_params.iou_nms_search_distance_2d");
-    p.iou_threshold_ = this->declare_parameter<double>("post_process_params.iou_nms_threshold");
+    p.iou_threshold = this->declare_parameter<double>("post_process_params.iou_nms_threshold");
     iou_bev_nms_.setParameters(p);
   }
 
@@ -107,8 +197,9 @@ LidarCenterPointNode::LidarCenterPointNode(const rclcpp::NodeOptions & node_opti
   }
   CenterPointConfig config(
     class_names_.size(), point_feature_size, cloud_capacity, max_voxel_size, point_cloud_range,
-    voxel_size, downsample_factor, encoder_in_feature_size, score_thresholds,
-    circle_nms_dist_threshold, yaw_norm_thresholds, has_variance_, this->logger_name_);
+    voxel_size, downsample_factor, encoder_in_feature_size, distance_bin_upper_limits,
+    score_thresholds, circle_nms_dist_threshold, yaw_norm_thresholds, has_variance_,
+    this->logger_name_);
   detector_ptr_ =
     std::make_unique<CenterPointTRT>(encoder_param, head_param, densification_param, config);
   diagnostics_centerpoint_trt_ =

@@ -2,6 +2,51 @@
 Changelog for package autoware_topic_relay_controller
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* feat(autoware_topic_relay_controller): add throttle mode (`#13395 <https://github.com/autowarefoundation/autoware_universe/issues/13395>`_)
+  * feat(autoware_topic_relay_controller): add throttle mode
+  * fix(autoware_topic_relay_controller): reject a non-positive msgs_per_sec
+  With msgs_per_sec set to 0 or a negative value the node aborted on
+  `rclcpp::Rate`'s own `std::invalid_argument`, whose message does not name
+  the parameter, and on Humble `rclcpp::Rate` does not check the rate at all.
+  Throw with the parameter name before constructing the period.
+  ---------
+* refactor(autoware_topic_relay_controller): migrate to agnocast_wrapper::Node (`#13394 <https://github.com/autowarefoundation/autoware_universe/issues/13394>`_)
+* fix(autoware_topic_relay_controller): fix keep publish feature (`#12697 <https://github.com/autowarefoundation/autoware_universe/issues/12697>`_)
+  fix: uncheck relay status
+* Contributors: Koichi Imai, Ryohsuke Mitsudome, Tetsuhiro Kawaguchi
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat: adopt cie (`#12318 <https://github.com/mitsudome-r/autoware_universe/issues/12318>`_)
+  * feat: adopt cie
+  * fix: typo
+  * Potential fix for pull request finding
+  Co-authored-by: Copilot Autofix powered by AI <175728472+Copilot@users.noreply.github.com>
+  * fix
+  * fix: remove unnecessary lines
+  ---------
+  Co-authored-by: Copilot Autofix powered by AI <175728472+Copilot@users.noreply.github.com>
+* Contributors: Tetsuhiro Kawaguchi, github-actions
+
+0.50.0 (2026-02-14)
+-------------------
+
+0.49.0 (2025-12-30)
+-------------------
+
+0.48.0 (2025-11-18)
+-------------------
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

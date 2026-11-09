@@ -2,6 +2,41 @@
 Changelog for package autoware_goal_distance_calculator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(autoware_goal_distance_calculator): declare the route input as a remap target (`#13333 <https://github.com/autowarefoundation/autoware_universe/issues/13333>`_)
+  The route subscriber is pinned to /planning/mission_planning/route with
+  global:, which keeps the port out of the design graph: link_manager skips any
+  connection whose target is a global input port and the exporter emits no remap.
+  remap_target: keeps the same fixed topic name while letting the port take part
+  in the graph.
+* refactor(common): move node design files into each package (`#13097 <https://github.com/autowarefoundation/autoware_universe/issues/13097>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+
+0.50.0 (2026-02-14)
+-------------------
+
+0.49.0 (2025-12-30)
+-------------------
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* refactor(autoware_goal_distance_calculator): remove duplicated goal distance calculator assignment (`#11575 <https://github.com/autowarefoundation/autoware_universe/issues/11575>`_)
+  remove duplicated goal distance calculator assignment
+* Contributors: Ryohsuke Mitsudome, danielsanchezaran
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

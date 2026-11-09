@@ -16,6 +16,7 @@
 
 #include "autoware/point_types/types.hpp"
 
+#include <autoware/agnocast_wrapper/runtime.hpp>
 #include <autoware/image_projection_based_fusion/utils/geometry.hpp>
 #include <autoware/image_projection_based_fusion/utils/utils.hpp>
 #include <autoware/lidar_centerpoint/centerpoint_config.hpp>
@@ -34,6 +35,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -96,10 +98,6 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
 : FusionNode<PointCloudMsgType, RoiMsgType, DetectedObjects>("pointpainting_fusion", options)
 {
   omp_num_threads_ = this->declare_parameter<int>("omp_params.num_threads");
-  const std::vector<double> score_thresholds_double =
-    this->declare_parameter<std::vector<double>>("post_process_params.score_thresholds");
-  const std::vector<float> score_thresholds(
-    score_thresholds_double.begin(), score_thresholds_double.end());
   const float circle_nms_dist_threshold = static_cast<float>(
     this->declare_parameter<double>("post_process_params.circle_nms_dist_threshold"));
   const auto yaw_norm_thresholds =
@@ -159,6 +157,57 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
   const auto min_area_matrix = this->declare_parameter<std::vector<double>>("min_area_matrix");
   const auto max_area_matrix = this->declare_parameter<std::vector<double>>("max_area_matrix");
 
+  // Distance-based score thresholds
+  const std::vector<double> distance_bin_upper_limits_double =
+    this->declare_parameter<std::vector<double>>(
+      "model_params.detection_score_thresholds.distance_bin_upper_limits", std::vector<double>{});
+  // Must set at least one upper bound
+  if (distance_bin_upper_limits_double.empty()) {
+    throw std::invalid_argument("The number of upper bounds must be at least one");
+  }
+  const std::vector<float> distance_bin_upper_limits(
+    distance_bin_upper_limits_double.begin(), distance_bin_upper_limits_double.end());
+
+  // Create empty vector of thresholds for each class * number of upper bounds
+  std::vector<float> score_thresholds =
+    std::vector<float>(class_names_.size() * distance_bin_upper_limits.size(), 0.0);
+  int current_class_index = 0;
+  for (const auto & class_name : class_names_) {
+    // Construct the parameter path (e.g., "model_params.score_thresholds.CAR")
+    std::string param_path =
+      "model_params.detection_score_thresholds.min_confidence_scores." + class_name;
+
+    // Declare it. If the number of thresholds is not equal to the number of upper bounds, throw an
+    // error
+    auto class_score_thresholds =
+      this->declare_parameter<std::vector<double>>(param_path, std::vector<double>{});
+    if (class_score_thresholds.size() != distance_bin_upper_limits.size()) {
+      throw std::invalid_argument(
+        "The number of thresholds for " + class_name +
+        " is not equal to the number of upper bounds");
+    }
+
+    // Move it to the correct position in the 1d-vector score_thresholds, where the order is number
+    // of classes * number of upper bounds
+    int current_upper_bound_index = 0;
+    for (auto class_score_threshold : class_score_thresholds) {
+      // The index is the current class index + the current upper bound index * the number of
+      // classes since score thresholds for the same class are in the same column For example, #
+      // CAR, TRUCK, BUS, BICYCLE, PEDESTRIAN
+      // [
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 0-50m
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 50.0-90m
+      //  0.35, 0.35, 0.35, 0.35, 0.35,   # 90.0-121.0m
+      //  0.35, 0.35, 0.35, 0.35, 0.35    # 121.0-200.0m
+      // ]
+      auto score_threshold_index =
+        current_class_index + current_upper_bound_index * class_names_.size();
+      score_thresholds[score_threshold_index] = class_score_threshold;
+      current_upper_bound_index++;
+    }
+    current_class_index++;
+  }
+
   // diagnostics parameters
   max_allowed_processing_time_ms_ =
     declare_parameter<double>("diagnostics.max_allowed_processing_time_ms");
@@ -166,10 +215,11 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
     declare_parameter<double>("diagnostics.max_acceptable_consecutive_delay_ms");
 
   // subscriber
-  std::function<void(const PointCloudMsgType::ConstSharedPtr msg)> sub_callback =
-    std::bind(&PointPaintingFusionNode::sub_callback, this, std::placeholders::_1);
   msg3d_sub_ = this->create_subscription<PointCloudMsgType>(
-    "~/input/pointcloud", rclcpp::SensorDataQoS().keep_last(3), sub_callback);
+    "~/input/pointcloud", rclcpp::SensorDataQoS().keep_last(3),
+    [this](AUTOWARE_MESSAGE_CONST_SHARED_PTR(PointCloudMsgType) msg) {
+      this->sub_callback(std::move(msg));
+    });
 
   // publisher
   pub_ptr_ = this->create_publisher<DetectedObjects>("~/output/objects", rclcpp::QoS{1});
@@ -180,10 +230,10 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
     allow_remapping_by_area_matrix, min_area_matrix, max_area_matrix);
 
   {
-    autoware::lidar_centerpoint::NMSParams p;
-    p.search_distance_2d_ =
+    perception_utils::IouBevNmsParams p;
+    p.search_distance_2d =
       this->declare_parameter<double>("post_process_params.iou_nms_search_distance_2d");
-    p.iou_threshold_ = this->declare_parameter<double>("post_process_params.iou_nms_threshold");
+    p.iou_threshold = this->declare_parameter<double>("post_process_params.iou_nms_threshold");
     iou_bev_nms_.setParameters(p);
   }
 
@@ -195,14 +245,15 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
     densification_world_frame_id, densification_num_past_frames);
   autoware::lidar_centerpoint::CenterPointConfig config(
     class_names_.size(), point_feature_size, cloud_capacity, max_voxel_size, pointcloud_range,
-    voxel_size, downsample_factor, encoder_in_feature_size, score_thresholds,
-    circle_nms_dist_threshold, yaw_norm_thresholds, has_variance_);
+    voxel_size, downsample_factor, encoder_in_feature_size, distance_bin_upper_limits,
+    score_thresholds, circle_nms_dist_threshold, yaw_norm_thresholds, has_variance_);
 
   // create detector
   detector_ptr_ = std::make_unique<image_projection_based_fusion::PointPaintingTRT>(
     encoder_param, head_param, densification_param, config);
-  diagnostics_interface_ptr_ =
-    std::make_unique<autoware_utils::DiagnosticsInterface>(this, "pointpainting_trt");
+  diagnostics_interface_ptr_ = std::make_unique<
+    autoware_utils_diagnostics::BasicDiagnosticsInterface<autoware::agnocast_wrapper::Node>>(
+    this, "pointpainting_trt");
 
   // setup diagnostics
   {
@@ -214,13 +265,12 @@ PointPaintingFusionNode::PointPaintingFusionNode(const rclcpp::NodeOptions & opt
     diagnostic_processing_time_updater_.add(
       "pointpainting_processing_time_status", this,
       &PointPaintingFusionNode::diagnosePointPaintingProcessingTime);
-    // msec -> sec
     diagnostic_processing_time_updater_.setPeriod(validation_callback_interval_ms / 1e3);
   }
 
   if (this->declare_parameter("build_only", false)) {
     RCLCPP_INFO(this->get_logger(), "TensorRT engine is built and shutdown node.");
-    rclcpp::shutdown();
+    autoware::agnocast_wrapper::shutdown();
   }
 }
 
@@ -423,8 +473,9 @@ dc   | dc dc dc  dc ||zc|
 
       // project
       Eigen::Vector2d projected_point;
-      if (det2d_status.camera_projector_ptr->calcImageProjectedPoint(
-            cv::Point3d(p_x, p_y, p_z), projected_point)) {
+      if (
+        det2d_status.camera_projector_ptr->calcImageProjectedPoint(
+          cv::Point3d(p_x, p_y, p_z), projected_point)) {
         // iterate 2d bbox
         for (const auto & feature_object : objects) {
           sensor_msgs::msg::RegionOfInterest roi = feature_object.feature.roi;

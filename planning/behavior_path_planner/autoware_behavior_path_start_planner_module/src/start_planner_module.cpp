@@ -21,9 +21,8 @@
 #include "autoware/behavior_path_start_planner_module/util.hpp"
 #include "autoware/motion_utils/trajectory/trajectory.hpp"
 
-#include <autoware_lanelet2_extension/utility/message_conversion.hpp>
-#include <autoware_lanelet2_extension/utility/query.hpp>
-#include <autoware_lanelet2_extension/utility/utilities.hpp>
+#include <autoware/lanelet2_utils/geometry.hpp>
+#include <autoware/lanelet2_utils/nn_search.hpp>
 #include <autoware_lanelet2_extension/visualization/visualization.hpp>
 #include <magic_enum.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -108,7 +107,9 @@ StartPlannerModule::StartPlannerModule(
   std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>> &
     objects_of_interest_marker_interface_ptr_map,
   const std::shared_ptr<PlanningFactorInterface> planning_factor_interface)
-: SceneModuleInterface{name, node, rtc_interface_ptr_map, objects_of_interest_marker_interface_ptr_map, planning_factor_interface},  // NOLINT
+: SceneModuleInterface{
+    name, node, rtc_interface_ptr_map, objects_of_interest_marker_interface_ptr_map,
+    planning_factor_interface},  // NOLINT
   parameters_{parameters},
   vehicle_info_{autoware::vehicle_info_utils::VehicleInfoUtils(node).getVehicleInfo()},
   is_freespace_planner_cb_running_{false}
@@ -217,7 +218,10 @@ void StartPlannerModule::onFreespacePlannerTimer()
 BehaviorModuleOutput StartPlannerModule::run()
 {
   updateData();
-  if (!isActivated() || needToPrepareBlinkerBeforeStartDrivingForward()) {
+  check_force_approval();
+  if (
+    !status_.is_safety_check_override_by_rtc &&
+    (!isActivated() || needToPrepareBlinkerBeforeStartDrivingForward())) {
     return planWaitingApproval();
   }
 
@@ -412,8 +416,7 @@ bool StartPlannerModule::hasCollisionWithDynamicObjects() const
 bool StartPlannerModule::isInsideLanelets() const
 {
   const auto & current_pose = planner_data_->self_odometry->pose.pose;
-  const auto vehicle_footprint = autoware_utils::transform_vector(
-    vehicle_info_.createFootprint(), autoware_utils::pose2transform(current_pose));
+  const auto vehicle_footprint = vehicle_info_.createFootprint(0.0, current_pose);
 
   lanelet::BasicPolygon2d footprint_polygon;
   for (const auto & point : vehicle_footprint) {
@@ -513,7 +516,8 @@ bool StartPlannerModule::isCurrentPoseOnEgoCenterline() const
   const Pose & current_pose = planner_data_->self_odometry->pose.pose;
   const lanelet::ConstLanelets current_lanes = utils::getCurrentLanes(planner_data_);
   const double lateral_distance_to_center_lane =
-    lanelet::utils::getArcCoordinatesOnEgoCenterline(current_lanes, current_pose, lanelet_map_ptr)
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      current_lanes, current_pose, lanelet_map_ptr)
       .distance;
 
   return std::abs(lateral_distance_to_center_lane) < parameters_->th_distance_to_middle_of_the_road;
@@ -597,15 +601,17 @@ bool StartPlannerModule::isPreventingRearVehicleFromPassingThrough(const Pose & 
   // Get the lanelets that will be queried for target objects
   const auto relevant_lanelets = std::invoke([&]() -> std::optional<lanelet::ConstLanelets> {
     lanelet::ConstLanelet closest_lanelet;
-    if (!lanelet::utils::query::getClosestLanelet(
-          target_lanes, ego_overhang_point_as_pose, &closest_lanelet))
+    const auto closest_lanelet_opt = autoware::experimental::lanelet2_utils::get_closest_lanelet(
+      target_lanes, ego_overhang_point_as_pose);
+    if (!closest_lanelet_opt) {
       return std::nullopt;
+    }
     // Check backwards just in case the Vehicle behind ego is in a different lanelet
     constexpr double backwards_length = 200.0;
     auto prev_lanes = autoware::behavior_path_planner::utils::getBackwardLanelets(
       *route_handler, target_lanes, ego_pose, backwards_length);
     // return all the relevant lanelets
-    lanelet::ConstLanelets relevant_lanelets{closest_lanelet};
+    lanelet::ConstLanelets relevant_lanelets{closest_lanelet_opt.value()};
     std::move(prev_lanes.begin(), prev_lanes.end(), std::back_inserter(relevant_lanelets));
     return relevant_lanelets;
   });
@@ -650,9 +656,7 @@ StartPlannerModule::getGapBetweenEgoAndLaneBorder(
   const double starting_pose_lateral_offset) const
 {
   geometry_msgs::msg::Pose ego_overhang_point_as_pose;
-  const auto local_vehicle_footprint = vehicle_info_.createFootprint();
-  const auto vehicle_footprint = autoware_utils::transform_vector(
-    local_vehicle_footprint, autoware_utils::pose2transform(ego_pose));
+  const auto vehicle_footprint = vehicle_info_.createFootprint(0.0, ego_pose);
   std::optional<double> smallest_lateral_gap_between_ego_and_border;
   std::optional<double> smallest_lateral_gap_between_ego_and_farthest_border;
   auto corresponding_lateral_gap_with_other_lane_bound = std::numeric_limits<double>::max();
@@ -663,10 +667,12 @@ StartPlannerModule::getGapBetweenEgoAndLaneBorder(
     point_pose.position = autoware_utils::to_msg(point.to_3d());
     point_pose.orientation = ego_pose.orientation;
 
-    lanelet::ConstLanelet closest_lanelet;
-    if (!lanelet::utils::query::getClosestLanelet(target_lanes, point_pose, &closest_lanelet)) {
+    const auto closest_lanelet_opt =
+      autoware::experimental::lanelet2_utils::get_closest_lanelet(target_lanes, point_pose);
+    if (!closest_lanelet_opt) {
       return std::nullopt;
     }
+    const auto & closest_lanelet = closest_lanelet_opt.value();
 
     const auto [current_lane_bound, other_side_lane_bound] =
       get_lane_bound(ego_is_merging_from_the_left, closest_lanelet);
@@ -793,7 +799,14 @@ bool StartPlannerModule::isExecutionReady() const
   }
 
   if (!is_safe) {
-    stop_pose_ = PoseWithDetail(planner_data_->self_odometry->pose.pose, stop_reason);
+    if (previous_stop_pose_) {
+      stop_pose_ = previous_stop_pose_;
+    } else {
+      stop_pose_ = previous_stop_pose_ =
+        PoseWithDetail(planner_data_->self_odometry->pose.pose, stop_reason);
+    }
+  } else {
+    previous_stop_pose_.reset();
   }
 
   return is_safe;
@@ -851,49 +864,7 @@ BehaviorModuleOutput StartPlannerModule::plan()
     return output;
   }
 
-  const auto path = std::invoke([&]() {
-    autoware_utils::ScopedTimeTrack st2("plan path", *time_keeper_);
-
-    if (!status_.driving_forward && !status_.backward_driving_complete) {
-      return status_.backward_path;
-    }
-
-    // Increment path index if the current path is finished
-    if (hasFinishedCurrentPath()) {
-      RCLCPP_INFO(getLogger(), "Increment path index");
-      incrementPathIndex();
-    }
-
-    if (isWaitingApproval()) return getCurrentPath();
-
-    if (status_.stop_pose) {
-      // Delete stop point if conditions are met
-      if (status_.is_safe_dynamic_objects && isStopped()) {
-        status_.stop_pose = std::nullopt;
-      }
-      stop_pose_ = status_.stop_pose;
-      return *status_.prev_stop_path_after_approval;
-    }
-
-    if (!status_.is_safe_dynamic_objects) {
-      auto current_path = getCurrentPath();
-      const auto stop_path =
-        autoware::behavior_path_planner::utils::parking_departure::generateFeasibleStopPath(
-          current_path, planner_data_, stop_pose_, parameters_->maximum_deceleration_for_stop,
-          parameters_->maximum_jerk_for_stop);
-
-      if (!stop_path.has_value()) return current_path;
-      // Insert stop point in the path if needed
-      RCLCPP_DEBUG_THROTTLE(
-        getLogger(), *clock_, 5000, "Insert stop point in the path because of dynamic objects");
-      status_.prev_stop_path_after_approval = std::make_shared<PathWithLaneId>(stop_path.value());
-      std::string stop_reason = "unsafe against dynamic objects";
-      stop_pose_ = PoseWithDetail(stop_pose_.value().pose, stop_reason);
-      status_.stop_pose = stop_pose_;
-      return stop_path.value();
-    }
-    return getCurrentPath();
-  });
+  const auto path = getCurrentOutputPath();
 
   BehaviorModuleOutput output;
   output.path = path;
@@ -903,7 +874,6 @@ BehaviorModuleOutput StartPlannerModule::plan()
   path_reference_ = std::make_shared<PathWithLaneId>(getPreviousModuleOutput().reference_path);
 
   setDrivableAreaInfo(output);
-
   set_longitudinal_planning_factor(output.path);
 
   const auto planning_factor_direction = getPlanningFactorDirection(output);
@@ -915,7 +885,7 @@ BehaviorModuleOutput StartPlannerModule::plan()
     const double finish_distance = autoware::motion_utils::calcSignedArcLength(
       path.points, planner_data_->self_odometry->pose.pose.position,
       status_.pull_out_path.end_pose.position);
-    updateRTCStatus(start_distance, finish_distance);
+    updateRTCStatus((start_distance < 0.0 ? 0.0 : start_distance), finish_distance);
 
     const auto start_idx = autoware::motion_utils::findNearestIndex(
       path.points, status_.pull_out_path.start_pose.position);
@@ -927,10 +897,8 @@ BehaviorModuleOutput StartPlannerModule::plan()
     const auto pull_out_lanes = start_planner_utils::getPullOutLanes(
       planner_data_,
       planner_data_->parameters.backward_path_length + parameters_->max_back_distance);
-    const double start_shift_length =
-      lanelet::utils::getArcCoordinates(pull_out_lanes, status_.pull_out_path.start_pose).distance;
-    const double finish_shift_length =
-      lanelet::utils::getArcCoordinates(pull_out_lanes, status_.pull_out_path.end_pose).distance;
+    const double start_shift_length = status_.pull_out_path.shift_length.start;
+    const double finish_shift_length = status_.pull_out_path.shift_length.end;
 
     planning_factor_interface_->add(
       start_distance, finish_distance, status_.pull_out_path.start_pose,
@@ -962,10 +930,9 @@ BehaviorModuleOutput StartPlannerModule::plan()
 
   const auto pull_out_lanes = start_planner_utils::getPullOutLanes(
     planner_data_, planner_data_->parameters.backward_path_length + parameters_->max_back_distance);
-  const double start_shift_length =
-    lanelet::utils::getArcCoordinates(pull_out_lanes, backward_start_pose).distance;
-  const double finish_shift_length =
-    lanelet::utils::getArcCoordinates(pull_out_lanes, backward_end_pose).distance;
+  const auto [start_shift_length, finish_shift_length] =
+    start_planner_utils::calc_start_and_end_shift_length(
+      pull_out_lanes, backward_start_pose, backward_end_pose);
 
   planning_factor_interface_->add(
     0.0, distance, backward_start_pose, backward_end_pose, planning_factor_direction,
@@ -1021,7 +988,7 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
     RCLCPP_WARN_THROTTLE(
       getLogger(), *clock_, 5000, "Not found safe pull out path, publish stop path");
     clearWaitingApproval();
-    const auto output = generateStopOutput();
+    auto output = generateStopOutput();
     setDebugData();  // use status updated in generateStopOutput()
     updateRTCStatus(0, 0);
     return output;
@@ -1035,15 +1002,34 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
     planner_data_, backward_path_length, std::numeric_limits<double>::max(),
     /*forward_only_in_route*/ true);
 
-  auto stop_path = status_.driving_forward ? getCurrentPath() : status_.backward_path;
+  auto stop_path = std::invoke([&]() {
+    if (status_.prev_approved_path) {
+      return *status_.prev_approved_path;
+    }
+    return status_.driving_forward ? getCurrentPath() : status_.backward_path;
+  });
+
+  const std::string stop_reason =
+    !status_.is_safe_dynamic_objects ? "unsafe against dynamic objects" : "waiting approval";
+
+  if (!stop_pose_ && previous_stop_pose_) {
+    stop_pose_ = previous_stop_pose_;
+  }
+  if (!stop_pose_) {
+    previous_stop_pose_ = stop_pose_ = utils::insert_feasible_stop_point(
+      stop_path, planner_data_, -parameters_->maximum_deceleration_for_stop,
+      parameters_->maximum_jerk_for_stop, stop_reason);
+  } else {
+    const auto stop_length =
+      motion_utils::calcSignedArcLength(stop_path.points, 0UL, stop_pose_->pose.position);
+    utils::insertStopPoint(stop_length, stop_path);
+  }
+
   const auto drivable_lanes = generateDrivableLanes(stop_path);
   const auto & dp = planner_data_->drivable_area_expansion_parameters;
   const auto expanded_lanes = utils::expandLanelets(
     drivable_lanes, dp.drivable_area_left_bound_offset, dp.drivable_area_right_bound_offset,
     dp.drivable_area_types_to_skip);
-  for (auto & p : stop_path.points) {
-    p.point.longitudinal_velocity_mps = 0.0;
-  }
 
   BehaviorModuleOutput output;
   output.path = stop_path;
@@ -1054,6 +1040,7 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
 
   setDrivableAreaInfo(output);
 
+  set_longitudinal_planning_factor(output.path);
   const auto planning_factor_direction = getPlanningFactorDirection(output);
 
   if (status_.driving_forward) {
@@ -1063,7 +1050,7 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
     const double finish_distance = autoware::motion_utils::calcSignedArcLength(
       stop_path.points, planner_data_->self_odometry->pose.pose.position,
       status_.pull_out_path.end_pose.position);
-    updateRTCStatus(start_distance, finish_distance);
+    updateRTCStatus((start_distance < 0.0 ? 0.0 : start_distance), finish_distance);
 
     const auto start_idx = autoware::motion_utils::findNearestIndex(
       stop_path.points, status_.pull_out_path.start_pose.position);
@@ -1075,10 +1062,12 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
     const auto pull_out_lanes = start_planner_utils::getPullOutLanes(
       planner_data_,
       planner_data_->parameters.backward_path_length + parameters_->max_back_distance);
-    const double start_shift_length =
-      lanelet::utils::getArcCoordinates(pull_out_lanes, status_.pull_out_path.start_pose).distance;
-    const double finish_shift_length =
-      lanelet::utils::getArcCoordinates(pull_out_lanes, status_.pull_out_path.end_pose).distance;
+    const double start_shift_length = autoware::experimental::lanelet2_utils::get_arc_coordinates(
+                                        pull_out_lanes, status_.pull_out_path.start_pose)
+                                        .distance;
+    const double finish_shift_length = autoware::experimental::lanelet2_utils::get_arc_coordinates(
+                                         pull_out_lanes, status_.pull_out_path.end_pose)
+                                         .distance;
     planning_factor_interface_->add(
       start_distance, finish_distance, status_.pull_out_path.start_pose,
       status_.pull_out_path.end_pose, planning_factor_direction,
@@ -1111,9 +1100,11 @@ BehaviorModuleOutput StartPlannerModule::planWaitingApproval()
   const auto pull_out_lanes = start_planner_utils::getPullOutLanes(
     planner_data_, planner_data_->parameters.backward_path_length + parameters_->max_back_distance);
   const double start_shift_length =
-    lanelet::utils::getArcCoordinates(pull_out_lanes, backward_start_pose).distance;
+    autoware::experimental::lanelet2_utils::get_arc_coordinates(pull_out_lanes, backward_start_pose)
+      .distance;
   const double finish_shift_length =
-    lanelet::utils::getArcCoordinates(pull_out_lanes, backward_end_pose).distance;
+    autoware::experimental::lanelet2_utils::get_arc_coordinates(pull_out_lanes, backward_end_pose)
+      .distance;
 
   planning_factor_interface_->add(
     0.0, distance, backward_start_pose, backward_end_pose, planning_factor_direction,
@@ -1142,7 +1133,90 @@ PathWithLaneId StartPlannerModule::getCurrentPath() const
   if (status_.pull_out_path.partial_paths.size() <= status_.current_path_idx) {
     return PathWithLaneId{};
   }
+
+  if (status_.prev_approved_path) {
+    return *status_.prev_approved_path;
+  }
+
   return status_.pull_out_path.partial_paths.at(status_.current_path_idx);
+}
+
+PathWithLaneId StartPlannerModule::getCurrentOutputPath()
+{
+  autoware_utils::ScopedTimeTrack st2("plan path", *time_keeper_);
+
+  if (!status_.driving_forward && !status_.backward_driving_complete) {
+    return status_.backward_path;
+  }
+
+  // Increment path index if the current path is finished
+  if (hasFinishedCurrentPath()) {
+    RCLCPP_INFO(getLogger(), "Increment path index");
+    incrementPathIndex();
+  }
+
+  auto current_path = getCurrentPath();
+
+  if (!status_.prev_approved_path && status_.driving_forward && !current_path.points.empty()) {
+    status_.prev_approved_path = std::make_shared<PathWithLaneId>(current_path);
+  }
+
+  if (isWaitingApproval() || status_.is_safety_check_override_by_rtc) return current_path;
+
+  if (!stop_pose_) {
+    status_.prev_stop_path_after_approval = nullptr;
+  }
+
+  if (stop_pose_ && status_.prev_stop_path_after_approval) {
+    update_rtc_status(
+      status_.prev_stop_path_after_approval->points,
+      planner_data_->self_odometry->pose.pose.position, status_.pull_out_path.start_pose.position,
+      status_.pull_out_path.end_pose.position, status_.is_safe_dynamic_objects);
+
+    // Delete stop point if conditions are met
+    if (status_.is_safe_dynamic_objects && isStopped()) {
+      previous_stop_pose_ = stop_pose_ = std::nullopt;
+      status_.prev_stop_path_after_approval = nullptr;
+      return getCurrentPath();
+    }
+    return *status_.prev_stop_path_after_approval;
+  }
+
+  if (status_.is_safe_dynamic_objects) {
+    return getCurrentPath();
+  }
+
+  waitApproval();
+  removeRTCStatus();
+
+  previous_stop_pose_ = stop_pose_ = utils::insert_feasible_stop_point(
+    current_path, planner_data_, -parameters_->maximum_deceleration_for_stop,
+    parameters_->maximum_jerk_for_stop, "unsafe against dynamic objects");
+
+  if (stop_pose_) {
+    RCLCPP_DEBUG_THROTTLE(
+      getLogger(), *clock_, 5000, "Insert stop point in the path because of dynamic objects");
+
+    status_.prev_stop_path_after_approval = std::make_shared<PathWithLaneId>(current_path);
+  }
+
+  update_rtc_status(
+    current_path.points, planner_data_->self_odometry->pose.pose.position,
+    status_.pull_out_path.start_pose.position, status_.pull_out_path.end_pose.position,
+    status_.is_safe_dynamic_objects, tier4_rtc_msgs::msg::State::WAITING_FOR_EXECUTION);
+
+  return current_path;
+}
+
+void StartPlannerModule::check_force_approval()
+{
+  if (is_rtc_force_activated()) {
+    status_.is_safety_check_override_by_rtc = true;
+  }
+
+  if (is_rtc_force_deactivated()) {
+    status_.is_safety_check_override_by_rtc = false;
+  }
 }
 
 void StartPlannerModule::planWithPriority(
@@ -1163,9 +1237,10 @@ void StartPlannerModule::planWithPriority(
 
     for (const auto & collision_check_margin : parameters_->collision_check_margins) {
       for (const auto & [index, planner] : order_priority) {
-        if (findPullOutPath(
-              start_pose_candidates[index], planner, refined_start_pose, goal_pose,
-              collision_check_margin, debug_data_vector)) {
+        if (
+          findPullOutPath(
+            start_pose_candidates[index], planner, refined_start_pose, goal_pose,
+            collision_check_margin, debug_data_vector)) {
           debug_data_.selected_start_pose_candidate_index = index;
           debug_data_.margin_for_start_pose_candidate = collision_check_margin;
           set_planner_evaluation_table(debug_data_vector);
@@ -1323,9 +1398,14 @@ PathWithLaneId StartPlannerModule::generateStopPath() const
     const auto pull_out_lanes = start_planner_utils::getPullOutLanes(
       planner_data_,
       planner_data_->parameters.backward_path_length + parameters_->max_back_distance);
-    lanelet::Lanelet closest_lanelet;
-    lanelet::utils::query::getClosestLanelet(pull_out_lanes, pose, &closest_lanelet);
-    p.lane_ids.push_back(closest_lanelet.id());
+    const auto closest_lanelet_opt =
+      autoware::experimental::lanelet2_utils::get_closest_lanelet(pull_out_lanes, pose);
+    if (!closest_lanelet_opt) {
+      throw std::runtime_error(
+        "erroneous implementation in StartPlannerModule::generateStopPath, closest_lanelet_opt is "
+        "not handled");
+    }
+    p.lane_ids.push_back(closest_lanelet_opt.value().id());
     return p;
   };
 
@@ -1439,7 +1519,7 @@ void StartPlannerModule::updatePullOutStatus()
     return {current_pose};
   });
 
-  if (!status_.backward_driving_complete) {
+  if (!status_.backward_driving_complete && !status_.prev_approved_path) {
     planWithPriority(
       start_pose_candidates, *refined_start_pose, goal_pose, parameters_->search_priority,
       parameters_->search_policy);
@@ -1483,7 +1563,8 @@ PathWithLaneId StartPlannerModule::calcBackwardPathFromStartPose() const
 
   const auto & lanelet_map_ptr = planner_data_->route_handler->getLaneletMapPtr();
   const auto arc_position_pose =
-    lanelet::utils::getArcCoordinatesOnEgoCenterline(pull_out_lanes, start_pose, lanelet_map_ptr);
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      pull_out_lanes, start_pose, lanelet_map_ptr);
 
   // common buffer distance for both front and back
   static constexpr double buffer = 30.0;
@@ -1529,7 +1610,8 @@ std::vector<Pose> StartPlannerModule::searchPullOutStartPoseCandidates(
   // the lane's rearmost point to prevent lane departure.
   const auto & lanelet_map_ptr = planner_data_->route_handler->getLaneletMapPtr();
   const double current_arc_length =
-    lanelet::utils::getArcCoordinatesOnEgoCenterline(pull_out_lanes, start_pose, lanelet_map_ptr)
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      pull_out_lanes, start_pose, lanelet_map_ptr)
       .length;
   const double allowed_backward_distance = std::clamp(
     current_arc_length - planner_data_->parameters.base_link2rear, 0.0,
@@ -1541,17 +1623,19 @@ std::vector<Pose> StartPlannerModule::searchPullOutStartPoseCandidates(
       back_path_from_start_pose.points, start_pose.position, -back_distance);
     if (!backed_pose) continue;
 
-    if (utils::checkCollisionBetweenFootprintAndObjects(
-          local_vehicle_footprint, *backed_pose, front_stop_objects_in_pull_out_lanes,
-          parameters_->collision_check_margin_from_front_object))
+    if (
+      utils::checkCollisionBetweenFootprintAndObjects(
+        local_vehicle_footprint, *backed_pose, front_stop_objects_in_pull_out_lanes,
+        parameters_->collision_check_margin_from_front_object))
       continue;
 
-    const double backed_pose_arc_length = lanelet::utils::getArcCoordinatesOnEgoCenterline(
-                                            pull_out_lanes, *backed_pose, lanelet_map_ptr)
-                                            .length;
+    const double backed_pose_arc_length =
+      autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+        pull_out_lanes, *backed_pose, lanelet_map_ptr)
+        .length;
     const double length_to_lane_end = std::accumulate(
       std::begin(pull_out_lanes), std::end(pull_out_lanes), 0.0,
-      [](double acc, const auto & lane) { return acc + lanelet::utils::getLaneletLength2d(lane); });
+      [](double acc, const auto & lane) { return acc + lanelet::geometry::length2d(lane); });
     const double distance_from_lane_end = length_to_lane_end - backed_pose_arc_length;
     if (distance_from_lane_end < parameters_->ignore_distance_from_lane_end) {
       RCLCPP_WARN_THROTTLE(
@@ -1560,9 +1644,10 @@ std::vector<Pose> StartPlannerModule::searchPullOutStartPoseCandidates(
       continue;
     }
 
-    if (utils::checkCollisionBetweenFootprintAndObjects(
-          local_vehicle_footprint, *backed_pose, stop_objects_in_pull_out_lanes,
-          parameters_->collision_check_margins.back())) {
+    if (
+      utils::checkCollisionBetweenFootprintAndObjects(
+        local_vehicle_footprint, *backed_pose, stop_objects_in_pull_out_lanes,
+        parameters_->collision_check_margins.back())) {
       break;  // poses behind this has a collision, so break.
     }
 
@@ -1622,9 +1707,11 @@ bool StartPlannerModule::hasReachedPullOutEnd() const
 
   const auto & lanelet_map_ptr = planner_data_->route_handler->getLaneletMapPtr();
   const auto arclength_current =
-    lanelet::utils::getArcCoordinatesOnEgoCenterline(current_lanes, current_pose, lanelet_map_ptr);
-  const auto arclength_pull_out_end = lanelet::utils::getArcCoordinatesOnEgoCenterline(
-    current_lanes, status_.pull_out_path.end_pose, lanelet_map_ptr);
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      current_lanes, current_pose, lanelet_map_ptr);
+  const auto arclength_pull_out_end =
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      current_lanes, status_.pull_out_path.end_pose, lanelet_map_ptr);
 
   // offset to not finish the module before engage
   constexpr double offset = 0.1;
@@ -1678,8 +1765,14 @@ TurnSignalInfo StartPlannerModule::calcTurnSignalInfo()
     return is_ignore ? std::make_optional(id) : std::nullopt;
   };
 
-  lanelet::Lanelet closest_lanelet;
-  lanelet::utils::query::getClosestLanelet(current_lanes, current_pose, &closest_lanelet);
+  const auto closest_lanelet_opt =
+    autoware::experimental::lanelet2_utils::get_closest_lanelet(current_lanes, current_pose);
+  if (!closest_lanelet_opt) {
+    throw std::runtime_error(
+      "erroneous implementation in StartPlannerModule::calcTurnSignalInfo, closest_lanelet_opt is "
+      "not handled");
+  }
+  const auto & closest_lanelet = closest_lanelet_opt.value();
 
   if (is_ignore_signal(closest_lanelet.id())) {
     return getPreviousModuleOutput().turn_signal_info;
@@ -1687,7 +1780,8 @@ TurnSignalInfo StartPlannerModule::calcTurnSignalInfo()
 
   const auto & lanelet_map_ptr = planner_data_->route_handler->getLaneletMapPtr();
   const double current_shift_length =
-    lanelet::utils::getArcCoordinatesOnEgoCenterline(current_lanes, current_pose, lanelet_map_ptr)
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      current_lanes, current_pose, lanelet_map_ptr)
       .distance;
 
   constexpr bool egos_lane_is_shifted = true;
@@ -1713,6 +1807,26 @@ TurnSignalInfo StartPlannerModule::calcTurnSignalInfo()
 
   const bool override_ego_stopped_check =
     !status_.has_departed || geometric_planner_has_not_finished_first_path;
+
+  const bool enable_in_centerline = std::invoke([&]() {
+    const auto is_shift_ok =
+      std::abs(status_.pull_out_path.shift_length.start - status_.pull_out_path.shift_length.end) <
+      parameters_->minimum_shift_length;
+    const auto is_parameterize_threshold_ok =
+      parameters_->th_distance_to_middle_of_the_road < parameters_->minimum_shift_length;
+    const auto is_need_blinker = !status_.first_engaged_and_driving_forward_time ||
+                                 needToPrepareBlinkerBeforeStartDrivingForward();
+    return is_shift_ok && !parameters_->enable_back && is_parameterize_threshold_ok &&
+           is_need_blinker;
+  });
+
+  if (enable_in_centerline) {
+    auto prev_turn_signal = getPreviousModuleOutput().turn_signal_info;
+    prev_turn_signal.turn_signal.command = parameters_->turn_signal_on_centerline_start == "LEFT"
+                                             ? TurnIndicatorsCommand::ENABLE_LEFT
+                                             : TurnIndicatorsCommand::ENABLE_RIGHT;
+    return prev_turn_signal;
+  }
 
   const auto [new_signal, is_ignore] = planner_data_->getBehaviorTurnSignalInfo(
     path, shift_start_idx, shift_end_idx, current_lanes, current_shift_length,
@@ -1876,8 +1990,9 @@ std::optional<PullOutStatus> StartPlannerModule::planFreespacePath(
     planner_data, backward_path_length, std::numeric_limits<double>::max(),
     /*forward_only_in_route*/ true);
 
-  const auto current_arc_coords = lanelet::utils::getArcCoordinatesOnEgoCenterline(
-    current_lanes, current_pose, route_handler->getLaneletMapPtr());
+  const auto current_arc_coords =
+    autoware::experimental::lanelet2_utils::get_arc_coordinates_on_ego_centerline(
+      current_lanes, current_pose, route_handler->getLaneletMapPtr());
 
   const double s_start = std::max(0.0, current_arc_coords.length + end_pose_search_start_distance);
   const double s_end = current_arc_coords.length + end_pose_search_end_distance;
@@ -2269,7 +2384,7 @@ void StartPlannerModule::logPullOutStatus(rclcpp::Logger::Level log_level) const
     status_.prev_is_safe_dynamic_objects ? "true" : "false");
   logFunc("  Driving Forward: %s", status_.driving_forward ? "true" : "false");
   logFunc("  Backward Driving Complete: %s", status_.backward_driving_complete ? "true" : "false");
-  logFunc("  Has Stop Pose: %s", status_.stop_pose ? "true" : "false");
+  logFunc("  Has Stop Pose: %s", stop_pose_ ? "true" : "false");
 
   logFunc("[Module State]");
   logFunc("  isActivated: %s", isActivated() ? "true" : "false");

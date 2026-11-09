@@ -99,6 +99,7 @@ def generate_test_description():
                     "input_twist_topic_type": "twist",
                     "input_topics": INPUT_LIDAR_TOPICS,
                     "output_frame": "base_link",
+                    "output_point_type": "XYZIRC",
                     "matching_strategy.type": "advanced",
                     "matching_strategy.lidar_timestamp_offsets": TIMESTAMP_OFFSET,
                     "matching_strategy.lidar_timestamp_noise_window": [
@@ -483,6 +484,8 @@ class TestConcatenateNode(unittest.TestCase):
             "The concatenation node have weird output",
         )
 
+        GLOBAL_SECONDS += 1
+
     def test_3_abnormal_null_pointcloud(self):
         """Test the abnormal situation when a pointcloud is empty.
 
@@ -645,6 +648,8 @@ class TestConcatenateNode(unittest.TestCase):
             np.allclose(concatenate_cloud, expected_pointcloud, atol=1e-3),
             "The concatenation node have weird output",
         )
+
+        GLOBAL_SECONDS += 1
 
     def test_6_abnormal_single_pointcloud_drop(self):
         """Test the abnormal situation when a pointcloud was dropped.

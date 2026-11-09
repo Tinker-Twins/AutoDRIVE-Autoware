@@ -17,29 +17,23 @@
 #include "autoware/freespace_planning_algorithms/abstract_algorithm.hpp"
 #include "autoware/freespace_planning_algorithms/kinematic_bicycle_model.hpp"
 
-#include <autoware_utils/geometry/geometry.hpp>
-#include <autoware_utils/math/unit_conversion.hpp>
+#include <autoware_utils_geometry/geometry.hpp>
+#include <autoware_utils_math/unit_conversion.hpp>
+#include <tf2/LinearMath/Transform.hpp>
+#include <tf2/utils.hpp>
 
-#include <tf2/LinearMath/Transform.h>
-#include <tf2/utils.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <queue>
 #include <utility>
-
-#ifdef ROS_DISTRO_GALACTIC
-#include <tf2_geometry_msgs/tf2_geometry_msgs.h>
-#else
-#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#endif
-
-#include <algorithm>
 #include <vector>
 
 namespace autoware::freespace_planning_algorithms
 {
-using autoware_utils::calc_distance2d;
+using autoware_utils_geometry::calc_distance2d;
 
 double calcReedsSheppDistance(const Pose & p1, const Pose & p2, double radius)
 {
@@ -130,6 +124,15 @@ void AstarSearch::setMap(const nav_msgs::msg::OccupancyGrid & costmap)
     collision_vehicle_shape_.base_length * base_length_max_expansion_factor_, min_expansion_dist_);
 }
 
+// Record a node the first time a search moves it out of the default state, so
+// the next reset only has to restore the recorded nodes.
+void AstarSearch::recordFirstTouch(const AstarNode & node, const IndexXYT & index)
+{
+  if (node.status == NodeStatus::None) {
+    touched_node_ids_.push_back(getKey(index));
+  }
+}
+
 void AstarSearch::resetData()
 {
   // clearing openlist is necessary because otherwise remaining elements of openlist
@@ -137,7 +140,15 @@ void AstarSearch::resetData()
   openlist_ = std::priority_queue<AstarNode *, std::vector<AstarNode *>, NodeComparison>();
   const int nb_of_grid_nodes = costmap_.info.width * costmap_.info.height;
   const int total_astar_node_count = nb_of_grid_nodes * planner_common_param_.theta_size;
-  graph_.assign(total_astar_node_count, AstarNode{});
+  if (graph_.size() != static_cast<size_t>(total_astar_node_count)) {
+    graph_.assign(total_astar_node_count, AstarNode{});
+    touched_node_ids_.clear();
+  } else {
+    for (const int id : touched_node_ids_) {
+      graph_[id] = AstarNode{};
+    }
+    touched_node_ids_.clear();
+  }
   col_free_distance_map_.assign(nb_of_grid_nodes, std::numeric_limits<double>::max());
   shifted_goal_pose_ = {};
 }
@@ -251,7 +262,7 @@ void AstarSearch::setCollisionFreeDistanceMap()
         if (getObstacleEDT(n_index).distance < 0.5 * collision_vehicle_shape_.width) continue;
         const int n_id = indexToId(n_index);
         const double dist = current.second + (sqrt(offset) * costmap_.info.resolution);
-        if (closed[n_id] || col_free_distance_map_[n_id] < dist) continue;
+        if (closed[n_id] || col_free_distance_map_[n_id] <= dist) continue;
         col_free_distance_map_[n_id] = dist;
         heap.push({n_index, dist});
       }
@@ -264,6 +275,7 @@ void AstarSearch::setStartNode(const double cost_offset)
   const auto index = pose2index(costmap_, start_pose_, planner_common_param_.theta_size);
   // Set start node
   AstarNode * start_node = &graph_[getKey(index)];
+  recordFirstTouch(*start_node, index);
   const double initial_cost = estimateCost(start_pose_, index) + cost_offset;
   start_node->set(start_pose_, 0.0, initial_cost, 0, false);
   start_node->dir_distance = 0.0;
@@ -344,6 +356,23 @@ void AstarSearch::expandNodes(AstarNode & current_node, const bool is_back)
     AstarNode * next_node = &graph_[getKey(next_index)];
     if (next_node->status == NodeStatus::Closed || detectCollision(next_index)) continue;
 
+    // Check intermediate points along the arc for collision
+    const double abs_distance = std::abs(distance);
+    if (astar_param_.adapt_expansion_distance && abs_distance > min_expansion_dist_) {
+      const int n = static_cast<int>(abs_distance / min_expansion_dist_);
+      bool has_intermediate_collision = false;
+      for (int j = 1; j < n; ++j) {
+        const double intermediate_dist = (abs_distance * j / n) * direction;
+        const auto intermediate_pose = kinematic_bicycle_model::getPose(
+          current_pose, collision_vehicle_shape_.base_length, steering, intermediate_dist);
+        if (detectCollision(intermediate_pose)) {
+          has_intermediate_collision = true;
+          break;
+        }
+      }
+      if (has_intermediate_collision) continue;
+    }
+
     const auto obs_edt = getObstacleEDT(next_index);
     const bool is_direction_switch =
       (current_node.parent != nullptr) && (is_back != current_node.is_back);
@@ -361,6 +390,7 @@ void AstarSearch::expandNodes(AstarNode & current_node, const bool is_back)
     double total_cost = move_cost + estimateCost(next_pose, next_index);
     // Compare cost
     if (next_node->status == NodeStatus::None || next_node->fc > total_cost) {
+      recordFirstTouch(*next_node, next_index);
       next_node->status = NodeStatus::Open;
       next_node->set(next_pose, move_cost, total_cost, steering_index, is_back);
       next_node->dir_distance =
@@ -450,7 +480,7 @@ void AstarSearch::setPath(const AstarNode & goal_node)
     const auto parent_pose = node2pose(*node.parent);
     const double distance_2d = calc_distance2d(node2pose(node), parent_pose);
     const int n = static_cast<int>(distance_2d / min_expansion_dist_);
-    for (int i = 1; i < n; ++i) {
+    for (int i = n - 1; i >= 1; --i) {
       const double dist =
         ((distance_2d * i) / n) * (node.is_back == is_backward_search_ ? 1.0 : -1.0);
       const double steering = node.steering_index * steering_resolution_;
@@ -499,7 +529,8 @@ bool AstarSearch::isGoal(const AstarNode & node) const
 {
   const double lateral_goal_range = planner_common_param_.lateral_goal_range / 2.0;
   const double longitudinal_goal_range = planner_common_param_.longitudinal_goal_range / 2.0;
-  const double goal_angle = autoware_utils::deg2rad(planner_common_param_.angle_goal_range / 2.0);
+  const double goal_angle =
+    autoware_utils_math::deg2rad(planner_common_param_.angle_goal_range / 2.0);
 
   const auto node_pose = node2pose(node);
 
@@ -525,7 +556,7 @@ bool AstarSearch::isGoal(const AstarNode & node) const
     }
 
     const auto angle_diff =
-      autoware_utils::normalize_radian(tf2::getYaw(relative_pose.orientation));
+      autoware_utils_math::normalize_radian(tf2::getYaw(relative_pose.orientation));
     if (std::abs(angle_diff) > goal_angle) {
       return false;
     }
@@ -569,7 +600,7 @@ Pose AstarSearch::node2pose(const AstarNode & node) const
   pose_local.position.x = node.x;
   pose_local.position.y = node.y;
   pose_local.position.z = goal_pose_.position.z;
-  pose_local.orientation = autoware_utils::create_quaternion_from_yaw(node.theta);
+  pose_local.orientation = autoware_utils_geometry::create_quaternion_from_yaw(node.theta);
 
   return pose_local;
 }

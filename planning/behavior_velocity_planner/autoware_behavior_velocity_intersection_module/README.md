@@ -226,7 +226,7 @@ As illustrated in below figure if upstream module inserted a stopline, ego posit
 
 ## Occlusion detection
 
-If the flag `occlusion.enable` is true this module checks if there is sufficient field of view (FOV) on the attention area up to `occlusion.occlusion_attention_area_length`. If FOV is not clear enough ego first makes a brief stop at default_stopline for `occlusion.temporal_stop_time_before_peeking`, and then slowly creeps toward occlusion_peeking_stopline. If `occlusion.creep_during_peeking.enable` is true `occlusion.creep_during_peeking.creep_velocity` is inserted up to occlusion_peeking_stopline. Otherwise only stop line is inserted.
+If the flag `occlusion.enable` is true this module checks if there is sufficient field of view (FOV) on the attention area up to `occlusion.occlusion_attention_area_length`. If FOV is not clear enough ego first makes a brief stop at default_stopline for `occlusion.temporal_stop_time_before_peeking`, and inserts stopline at occlusion_peeking_stopline, thus slowly creeping toward there.
 
 During the creeping if collision is detected this module inserts a stop line in front of ego immediately, and if the FOV gets sufficiently clear the intersection_occlusion wall will disappear. If occlusion is cleared and no collision is detected ego will pass the intersection.
 
@@ -316,7 +316,7 @@ $$
 \dfrac{v_{\mathrm{ego}}^{2}}{2a_{\mathrm{max}}} + v_{\mathrm{ego}} * t_{\mathrm{delay}}
 $$
 
-is called pass_judge_line, and safety decision must be made before ego passes this position because ego does not stop anymore. pass_judge_line are illustrated in the following figure(2nd_pass_judge_line is deprecated).
+plus an additional margin `common.pass_judge_line_margin` is called pass_judge_line, and safety decision must be made before ego passes this position because ego does not stop anymore. pass_judge_line are illustrated in the following figure(2nd_pass_judge_line is deprecated).
 
 ![pass-judge-line](./docs/pass-judge-line.drawio.svg)
 
@@ -419,18 +419,18 @@ entity TargetObject {
 
 ### common
 
-| Parameter                                    | Type   | Description                                                                      |
-| -------------------------------------------- | ------ | -------------------------------------------------------------------------------- |
-| `.attention_area_length`                     | double | [m] range for object detection                                                   |
-| `.attention_area_margin`                     | double | [m] margin for expanding attention area width                                    |
-| `.attention_area_angle_threshold`            | double | [rad] threshold of angle difference between the detected object and lane         |
-| `.use_intersection_area`                     | bool   | [-] flag to use intersection_area for collision detection                        |
-| `.default_stopline_margin`                   | double | [m] margin before_stop_line                                                      |
-| `.stopline_overshoot_margin`                 | double | [m] margin for the overshoot from stopline                                       |
-| `.max_accel`                                 | double | [m/ss] max acceleration for stop                                                 |
-| `.max_jerk`                                  | double | [m/sss] max jerk for stop                                                        |
-| `.delay_response_time`                       | double | [s] action delay before stop                                                     |
-| `.enable_pass_judge_before_default_stopline` | bool   | [-] flag not to stop before default_stopline even if ego is over pass_judge_line |
+| Parameter                         | Type   | Description                                                                      |
+| --------------------------------- | ------ | -------------------------------------------------------------------------------- |
+| `.attention_area_length`          | double | [m] range for object detection                                                   |
+| `.attention_area_margin`          | double | [m] margin for expanding attention area width                                    |
+| `.attention_area_angle_threshold` | double | [rad] threshold of angle difference between the detected object and lane         |
+| `.use_intersection_area`          | bool   | [-] flag to use intersection_area for collision detection                        |
+| `.default_stopline_margin`        | double | [m] margin before_stop_line                                                      |
+| `.pass_judge_line_margin`         | double | [m] additional margin for pass_judge_line position from first_attention_stopline |
+| `.stopline_overshoot_margin`      | double | [m] margin for the overshoot from stopline                                       |
+| `.max_accel`                      | double | [m/ss] max acceleration for stop                                                 |
+| `.max_jerk`                       | double | [m/sss] max jerk for stop                                                        |
+| `.delay_response_time`            | double | [s] action delay before stop                                                     |
 
 ### stuck_vehicle/yield_stuck
 
@@ -664,4 +664,4 @@ The intersections lanelet map consist of a variety of intersections including:
 - intersection with a loop
 - complicated intersection
 
-![intersection_test](./docs/intersection_test_map.png)
+![intersection_test](https://github.com/autowarefoundation/autoware_core/blob/main/testing/autoware_test_utils/images/intersection_test_map.png)

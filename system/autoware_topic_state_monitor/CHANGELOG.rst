@@ -2,6 +2,51 @@
 Changelog for package autoware_topic_state_monitor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* feat(autoware_topic_state_monitor): apply `agnocast_wrapper::Node` to `topic_state_monitor` (`#13382 <https://github.com/autowarefoundation/autoware_universe/issues/13382>`_)
+  * feat(autoware_topic_state_monitor): apply `agnocast_wrapper::Node` to `topic_state_monitor`
+  * feat(autoware_component_state_monitor): run topic state monitors standalone under Agnocast
+  ---------
+* fix(system): declare the dependencies these packages use (`#13217 <https://github.com/autowarefoundation/autoware_universe/issues/13217>`_)
+* refactor(system): move node design files into each package (`#13103 <https://github.com/autowarefoundation/autoware_universe/issues/13103>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Koichi Imai, Mete Fatih Cırıt, Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* refactor(topic_state_monitor): simplify timer handling in TopicStateMonitorNode (`#11951 <https://github.com/autowarefoundation/autoware_universe/issues/11951>`_)
+* Contributors: Kyoichi Sugahara, Ryohsuke Mitsudome
+
+0.49.0 (2025-12-30)
+-------------------
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(component_state_monitor): use topic_state_monitor component (`#11308 <https://github.com/autowarefoundation/autoware_universe/issues/11308>`_)
+  * move private headers
+  * use component
+  * remove empty line
+  ---------
+  Co-authored-by: Junya Sasaki <junya.sasaki@tier4.jp>
+* fix(topic_state_monitor): cppcheck uninitMemberVar (`#11332 <https://github.com/autowarefoundation/autoware_universe/issues/11332>`_)
+  fix(topic_state_monitor): cppcheck uninitialized param
+* feat(autoware_topic_state_monitor): enable to remap diagnostics topic (`#11294 <https://github.com/autowarefoundation/autoware_universe/issues/11294>`_)
+  feat: enable to remap diagnostics topic
+* Contributors: Ryohsuke Mitsudome, Takagi, Isamu, Tetsuhiro Kawaguchi
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

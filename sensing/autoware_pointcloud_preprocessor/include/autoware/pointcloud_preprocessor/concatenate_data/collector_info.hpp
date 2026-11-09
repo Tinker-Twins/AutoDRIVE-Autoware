@@ -17,6 +17,9 @@
 namespace autoware::pointcloud_preprocessor
 {
 
+// The matching context of a closed collector: the MatchingReference it was opened with (see
+// matching_policy.hpp). Passed to CombineCloudHandler, which records it in the
+// ConcatenatedPointCloudInfo, and to the node's diagnostics.
 struct CollectorInfoBase
 {
   virtual ~CollectorInfoBase() = default;

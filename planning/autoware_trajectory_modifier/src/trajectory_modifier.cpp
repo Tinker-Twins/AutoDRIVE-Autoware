@@ -1,4 +1,4 @@
-// Copyright 2025 TIER IV, Inc.
+// Copyright 2026 TIER IV, Inc.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -14,113 +14,226 @@
 
 #include "autoware/trajectory_modifier/trajectory_modifier.hpp"
 
-#include <autoware_utils/ros/update_param.hpp>
-#include <rclcpp/logging.hpp>
+#include "autoware/trajectory_modifier/utils.hpp"
+
+#include <autoware/lanelet2_utils/conversion.hpp>
+#include <autoware_utils_system/stop_watch.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 
+#include <autoware_internal_debug_msgs/msg/float64_stamped.hpp>
+
+#include <chrono>
+#include <exception>
+#include <functional>
 #include <memory>
-#include <vector>
+#include <string>
+#include <utility>
 
 namespace autoware::trajectory_modifier
 {
 
 TrajectoryModifier::TrajectoryModifier(const rclcpp::NodeOptions & options)
-: Node("trajectory_modifier", options)
+: Node{"trajectory_modifier", options},
+  param_listener_{
+    std::make_unique<trajectory_modifier_params::ParamListener>(get_node_parameters_interface())},
+  params_{param_listener_->get_params()},
+  plugin_loader_{
+    "autoware_trajectory_modifier",
+    "autoware::trajectory_modifier::plugin::TrajectoryModifierPluginBase"},
+  context_{std::make_shared<TrajectoryModifierContext>(this)}
 {
-  set_up_params();
-
+  sub_map_ = create_subscription<autoware_map_msgs::msg::LaneletMapBin>(
+    "~/input/vector_map", rclcpp::QoS{1}.transient_local(),
+    std::bind(&TrajectoryModifier::on_map, this, std::placeholders::_1));
   trajectories_sub_ = create_subscription<CandidateTrajectories>(
-    "~/input/candidate_trajectories", 1,
-    std::bind(&TrajectoryModifier::on_traj, this, std::placeholders::_1));
-  trajectories_pub_ = create_publisher<CandidateTrajectories>("~/output/candidate_trajectories", 1);
+    "~/input/trajectories", 1,
+    std::bind(&TrajectoryModifier::on_trajectories, this, std::placeholders::_1));
+  trajectories_pub_ = create_publisher<CandidateTrajectories>("~/output/trajectories", 1);
+  trajectory_pub_ = create_publisher<Trajectory>("~/output/trajectory", 1);
+
+  sub_current_odometry_ =
+    namespace_polling::create_polling_subscriber<Odometry>(this, "~/input/odometry");
+  sub_current_acceleration_ =
+    namespace_polling::create_polling_subscriber<Acceleration>(this, "~/input/acceleration");
+  sub_objects_ =
+    namespace_polling::create_polling_subscriber<PredictedObjects>(this, "~/input/objects");
+  sub_pointcloud_ = namespace_polling::create_polling_subscriber<PointCloud2>(
+    this, "~/input/pointcloud", autoware_utils_rclcpp::single_depth_sensor_qos());
+  sub_traffic_lights_ = namespace_polling::create_polling_subscriber<
+    autoware_perception_msgs::msg::TrafficLightGroupArray>(this, "~/input/traffic_signals");
+  sub_route_ =
+    namespace_polling::create_polling_subscriber<autoware_planning_msgs::msg::LaneletRoute>(
+      this, "~/input/route", rclcpp::QoS{1}.transient_local());
 
   debug_processing_time_detail_pub_ = create_publisher<autoware_utils_debug::ProcessingTimeDetail>(
-    "~/debug/processing_time_detail", 1);
+    "~/debug/processing_time_detail_ms", 1);
+  debug_publisher_ =
+    std::make_shared<autoware_utils_debug::BasicDebugPublisher<autoware::agnocast_wrapper::Node>>(
+      this, "~/debug");
+  time_keeper_ =
+    std::make_shared<autoware_utils_debug::TimeKeeper>(debug_processing_time_detail_pub_);
 
-  time_keeper_ = std::make_shared<autoware_utils_debug::TimeKeeper>();
-
-  set_param_res_ = this->add_on_set_parameters_callback(
-    std::bind(&TrajectoryModifier::on_parameter, this, std::placeholders::_1));
-
-  initialize_modifiers();
-
-  RCLCPP_INFO(get_logger(), "TrajectoryModifier initialized");
+  load_plugins();
+  RCLCPP_INFO(get_logger(), "TrajectoryModifier initialized with %zu plugins", plugins_.size());
 }
 
-void TrajectoryModifier::on_traj(const CandidateTrajectories::ConstSharedPtr msg)
+void TrajectoryModifier::on_map(
+  AUTOWARE_MESSAGE_CONST_SHARED_PTR(autoware_map_msgs::msg::LaneletMapBin) msg)
 {
   autoware_utils_debug::ScopedTimeTrack st(__func__, *time_keeper_);
-  if (!initialized_modifiers_) {
-    throw std::runtime_error("Modifiers not initialized");
+  lanelet_map_ptr_ = autoware::experimental::lanelet2_utils::remove_const(
+    autoware::experimental::lanelet2_utils::from_autoware_map_msgs(*msg));
+}
+
+void TrajectoryModifier::load_plugins()
+{
+  plugins_.clear();
+  for (std::size_t index = 0; index < params_.plugin_names.size(); ++index) {
+    const auto & class_name = params_.plugin_names.at(index);
+    if (!class_name.empty()) {
+      load_plugin(class_name, index);
+    }
+  }
+}
+
+void TrajectoryModifier::load_plugin(
+  const std::string & class_name, const std::size_t pipeline_index)
+{
+  try {
+    auto processor_plugin = plugin_loader_.createSharedInstance(class_name);
+    const auto instance_name = class_name + "#" + std::to_string(pipeline_index);
+    processor_plugin->initialize(class_name, instance_name, this, time_keeper_, context_, params_);
+    plugins_.push_back(std::move(processor_plugin));
+    RCLCPP_INFO(
+      get_logger(), "Loaded trajectory modifier plugin '%s' as '%s'", class_name.c_str(),
+      instance_name.c_str());
+  } catch (const pluginlib::PluginlibException & error) {
+    RCLCPP_ERROR(
+      get_logger(), "Failed to load trajectory modifier plugin '%s': %s", class_name.c_str(),
+      error.what());
+  }
+}
+
+void TrajectoryModifier::update_params()
+{
+  try {
+    auto updated_params = param_listener_->get_params();
+    const bool pipeline_changed = updated_params.plugin_names != params_.plugin_names;
+    params_ = std::move(updated_params);
+    if (pipeline_changed) {
+      load_plugins();
+      return;
+    }
+    for (auto & processor_plugin : plugins_) {
+      processor_plugin->update_params(params_);
+    }
+  } catch (const std::exception & error) {
+    RCLCPP_WARN(get_logger(), "Failed to update parameters: %s", error.what());
+  }
+}
+
+tl::expected<TrajectoryModifierData, std::string> TrajectoryModifier::make_input_data()
+{
+  TrajectoryModifierData data;
+  data.current_odometry = sub_current_odometry_->take_data();
+  data.current_acceleration = sub_current_acceleration_->take_data();
+  data.predicted_objects = sub_objects_->take_data();
+  data.obstacle_pointcloud = sub_pointcloud_->take_data();
+  data.route = sub_route_->take_data();
+  data.traffic_light_signals = sub_traffic_lights_->take_data();
+  data.lanelet_map = lanelet_map_ptr_;
+
+  if (!data.current_odometry || !data.current_acceleration) {
+    return tl::make_unexpected("Data is not ready: odometry or acceleration is not set");
+  }
+  if (!data.predicted_objects) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 1000, "Missing data: predicted_objects is not set");
+  }
+  if (!data.obstacle_pointcloud) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 1000, "Missing data: obstacle_pointcloud is not set");
+  }
+  if (!data.route) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Missing data: route is not set");
+  }
+  if (!data.traffic_light_signals) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 1000, "Missing data: traffic_light_signals is not set");
+  }
+  if (!data.lanelet_map) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Missing data: lanelet_map is not set");
+  }
+  return data;
+}
+
+void TrajectoryModifier::publish_processing_time(const double processing_time_ms)
+{
+  debug_publisher_->publish<autoware_internal_debug_msgs::msg::Float64Stamped>(
+    "processing_time_ms", processing_time_ms);
+}
+
+void TrajectoryModifier::on_trajectories(AUTOWARE_MESSAGE_CONST_SHARED_PTR(CandidateTrajectories)
+                                           msg)
+{
+  autoware_utils_debug::ScopedTimeTrack st(__func__, *time_keeper_);
+  autoware_utils_system::StopWatch<std::chrono::milliseconds> stop_watch;
+  stop_watch.tic(__func__);
+
+  if (param_listener_->is_old(params_)) {
+    update_params();
   }
 
-  current_odometry_ptr_ = sub_current_odometry_.take_data();
-  current_acceleration_ptr_ = sub_current_acceleration_.take_data();
-
-  if (!current_odometry_ptr_ || !current_acceleration_ptr_) {
+  const auto input = make_input_data();
+  if (!input) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", input.error().c_str());
+    publish_processing_time(stop_watch.toc(__func__));
     return;
   }
 
-  data_.current_odometry = *current_odometry_ptr_;
-  data_.current_acceleration = *current_acceleration_ptr_;
-
-  CandidateTrajectories output_trajectories = *msg;
-
-  for (auto & trajectory : output_trajectories.candidate_trajectories) {
-    for (auto & modifier : modifier_plugins_) {
-      modifier->modify_trajectory(trajectory.points, params_, data_);
-    }
-  }
-
-  trajectories_pub_->publish(output_trajectories);
-}
-
-void TrajectoryModifier::set_up_params()
-{
-  // Declare parameter with default value
-  rcl_interfaces::msg::ParameterDescriptor use_stop_point_fixer_desc;
-  use_stop_point_fixer_desc.description = "Enable the stop point fixer modifier plugin";
-  params_.use_stop_point_fixer =
-    this->declare_parameter<bool>("use_stop_point_fixer", true, use_stop_point_fixer_desc);
-}
-
-void TrajectoryModifier::initialize_modifiers()
-{
-  stop_point_fixer_ptr_ =
-    std::make_shared<plugin::StopPointFixer>("stop_point_fixer", this, time_keeper_, params_);
-  modifier_plugins_.push_back(stop_point_fixer_ptr_);
-  RCLCPP_INFO(get_logger(), "StopPointFixer plugin initialized");
-
-  initialized_modifiers_ = true;
-  RCLCPP_INFO(
-    get_logger(), "Trajectory modifier plugins initialized: %zu plugins", modifier_plugins_.size());
-}
-
-rcl_interfaces::msg::SetParametersResult TrajectoryModifier::on_parameter(
-  const std::vector<rclcpp::Parameter> & parameters)
-{
-  using autoware_utils_rclcpp::update_param;
-
-  rcl_interfaces::msg::SetParametersResult result;
-  result.successful = true;
-  result.reason = "success";
-
-  try {
-    update_param<bool>(parameters, "use_stop_point_fixer", params_.use_stop_point_fixer);
-
-    for (auto & modifier : modifier_plugins_) {
-      auto plugin_result = modifier->on_parameter(parameters);
-      if (!plugin_result.successful) {
-        result.successful = false;
-        result.reason = plugin_result.reason;
+  CandidateTrajectories output = *msg;
+  std::string modified_instances;
+  for (std::size_t candidate_index = 0; candidate_index < output.candidate_trajectories.size();
+       ++candidate_index) {
+    auto & candidate = output.candidate_trajectories.at(candidate_index);
+    auto data = input.value();
+    for (auto & processor_plugin : plugins_) {
+      const auto result = processor_plugin->process(candidate.points, data);
+      processor_plugin->publish_debug_data("trajectory_" + std::to_string(candidate_index));
+      if (result != plugin::ProcessingResult::Modified) continue;
+      processor_plugin->publish_planning_factor();
+      if (!modified_instances.empty()) {
+        modified_instances += ", ";
       }
+      modified_instances += processor_plugin->get_short_name();
     }
-  } catch (const std::exception & e) {
-    result.successful = false;
-    result.reason = e.what();
+    if (candidate.points.size() < 3) {
+      candidate.points =
+        autoware::trajectory_modifier::utils::generate_three_point_stopped_trajectory(
+          candidate.points, *data.current_odometry);
+    }
   }
 
-  return result;
+  if (!modified_instances.empty()) {
+    RCLCPP_INFO_THROTTLE(
+      get_logger(), *get_clock(), 1000, "Trajectory was modified by %s",
+      modified_instances.c_str());
+  }
+
+  trajectories_pub_->publish(output);
+  if (output.candidate_trajectories.empty()) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "Received an empty candidate trajectory array; skipping selected trajectory output");
+    publish_processing_time(stop_watch.toc(__func__));
+    return;
+  }
+
+  Trajectory selected;
+  selected.header = output.candidate_trajectories.front().header;
+  selected.points = output.candidate_trajectories.front().points;
+  trajectory_pub_->publish(selected);
+  publish_processing_time(stop_watch.toc(__func__));
 }
 
 }  // namespace autoware::trajectory_modifier

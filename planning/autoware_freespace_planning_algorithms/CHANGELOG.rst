@@ -2,6 +2,141 @@
 Changelog for package autoware_freespace_planning_algorithms
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* perf(autoware_freespace_planning_algorithms): update the RRT* goal link incrementally when no rewire occurs (`#13245 <https://github.com/autowarefoundation/autoware_universe/issues/13245>`_)
+  * perf(autoware_freespace_planning_algorithms): update the RRT* goal link incrementally when no rewire occurs
+  extend() rescans every reached node after each extension once a solution
+  exists, but the scan can only change the answer when a reconnect rewired
+  the tree or a new node reached the goal. Keep the full rescan for the
+  reconnect case and otherwise compare just the newly reached node against
+  the current best.
+  Deterministic traces at 100, 600, and 2,000 extensions are bit-identical
+  to the baseline (tree hashes and solution costs equal) on two platforms,
+  including reconnect-heavy runs. Goal-cost evaluations drop 500,001 -> 1
+  in a 500k-reached-node scaling fixture (~100x on that phase).
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+  * test(autoware_freespace_planning_algorithms): verify the RRT* goal cost against all reached nodes
+  Address review feedback: the informed test self-seeds from
+  std::random_device and never checks the solution cost, so a broken
+  goal link would produce a feasible but suboptimal path undetected.
+  Add a seed hook to CSpace so tests can make the sampling sequence
+  deterministic, and a test that runs 3,000 seeded extensions with
+  periodic branch-and-bound pruning, asserting after every extension
+  that the maintained goal cost equals the best cost among the nodes
+  that reached the goal. The reference is computed from the public
+  node list, so no internals are exposed.
+  The test passes with the incremental goal update and on the baseline
+  implementation, and fails when the incremental comparison is
+  deliberately broken to skip improvements from newly reached nodes.
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+  ---------
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+* perf(autoware_freespace_planning_algorithms): reset only graph nodes touched by the preceding search (`#13230 <https://github.com/autowarefoundation/autoware_universe/issues/13230>`_)
+  * perf(autoware_freespace_planning_algorithms): reset only graph nodes touched by the preceding search
+  Track the node ids that transition out of the default state during a
+  search and, when the map dimensions are unchanged, reset exactly those
+  nodes instead of reassigning the entire graph vector on every plan.
+  A dimension change still takes the full-reassignment path.
+  An 8-plan interaction trace (repeated goals, multi-goal, blocked-map
+  failure and recovery, same-size map replacement, dimension change)
+  produces hash-identical waypoints on two platforms. In a focused
+  benchmark (150x150 map, 8 headings, one touched node) the reset path
+  median drops from 497 ms to 2.9 ms per 1,000 repetitions.
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+  * test(autoware_freespace_planning_algorithms): assert repeated plans on one instance are identical
+  Address review feedback: the suite never compared a plan against a
+  reference, so a leak of search state between plans would keep the
+  tests green. Plan goal A, then goal B, then goal A again on a single
+  instance and require the two A results to be identical, waypoint by
+  waypoint. Any node the touched-node reset failed to restore would
+  change the second result.
+  The test passes on this branch and on the baseline implementation,
+  and fails when the touched-node recording in expandNodes is
+  deliberately removed.
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+  ---------
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+* perf(autoware_freespace_planning_algorithms): skip equal-distance duplicate pushes in the collision-free distance map (`#13241 <https://github.com/autowarefoundation/autoware_universe/issues/13241>`_)
+  Only push a neighbor when its tentative distance strictly improves the
+  stored value. Equal-distance re-pushes reprocess identical entries
+  without changing any output of the Dijkstra pass.
+  Every output equals the independently derived octile metric on an open
+  grid, and full-map output checksums are unchanged. Heap pushes on a
+  101x101 open grid drop from 1,801,700 to 1,045,700 and the isolated
+  phase median improves ~38%.
+  Co-authored-by: Maxim Kern <maximkern@college.harvard.edu>
+  Co-authored-by: Kosuke Takeuchi <kosuke.tnp@gmail.com>
+* chore(pre-commit): update clang-format to v22.1.5 (`#13126 <https://github.com/autowarefoundation/autoware_universe/issues/13126>`_)
+  * chore(pre-commit): update clang-format to v22.1.5
+  * style(pre-commit): autofix
+  ---------
+* Contributors: Mete Fatih Cırıt, Ryohsuke Mitsudome, owenbales
+
+0.52.0 (2026-06-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* fix(clang-tidy): re-enable bugprone-assignment-in-if-condition (`#12552 <https://github.com/autowarefoundation/autoware_universe/issues/12552>`_)
+  Add NOLINTNEXTLINE markers to the 45 sites flagged by
+  bugprone-assignment-in-if-condition and re-enable the check in
+  .clang-tidy-ci.
+  Both files are derived from upstream third-party code where the
+  assignment-in-if pattern is intentional:
+  - planning/autoware_freespace_planning_algorithms/src/reeds_shepp.cpp
+  is derived from OMPL's ReedsSheppStateSpace.cpp (BSD). Each path
+  family computes a candidate length L and compares it against L_min
+  in the same expression; rewriting all 39 sites would diverge from
+  the OMPL upstream and make future cross-checking harder.
+  - perception/autoware_bytetrack/lib/src/lapjv.cpp is the upstream
+  LAPJV port (MIT, Yifu Zhang). The 6 sites are all expansions of
+  the NEW(x, t, n) macro from lapjv.h, which uses the canonical
+  malloc-or-bail idiom 'if ((x = malloc(...)) == 0) return -1;'.
+  Refs: `#12450 <https://github.com/autowarefoundation/autoware_universe/issues/12450>`_
+* Contributors: Vishal Chauhan, github-actions
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* fix(autoware_freespace_planning_algorithms): check collision at intermediate arc points during A* expansion (`#12403 <https://github.com/mitsudome-r/autoware_universe/issues/12403>`_)
+  When adapt_expansion_distance is enabled, A* nodes can be far apart and
+  setPath interpolates waypoints between them. These interpolated waypoints
+  were never collision-checked during search, only during post-hoc
+  verification via hasObstacleOnTrajectory. On arm64, floating-point
+  differences caused interpolated poses to clip obstacles that were missed
+  on x86_64, resulting in flaky test failures.
+  This adds intermediate collision checks along the arc in expandNodes,
+  using the same spacing as setPath interpolation. This ensures every
+  waypoint in the output trajectory was validated during search,
+  eliminating architecture-dependent inconsistencies.
+* fix(astar_search): non-monotonic trajectories fix. Ensure that points between nodes are added in the correct order (`#11789 <https://github.com/mitsudome-r/autoware_universe/issues/11789>`_)
+* style: update pre-commit (black 26.1.0, pre-commit-hooks-ros 0.10.2) (`#12195 <https://github.com/mitsudome-r/autoware_universe/issues/12195>`_)
+* chore: organize maintainer (`#12157 <https://github.com/mitsudome-r/autoware_universe/issues/12157>`_)
+* Contributors: Mete Fatih Cırıt, Satoshi OTA, Taeseung Sohn, github-actions, ralwing
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat!: remove ROS 2 Galactic codes (`#11905 <https://github.com/autowarefoundation/autoware_universe/issues/11905>`_)
+* fix(freespace_planning_algorithms): conform to new SerializedBagMessage (`#11882 <https://github.com/autowarefoundation/autoware_universe/issues/11882>`_)
+* Contributors: Mete Fatih Cırıt, Ryohsuke Mitsudome
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* refactor(freespace_planning_algorithms): reduce autoware_utils deps (`#11731 <https://github.com/autowarefoundation/autoware_universe/issues/11731>`_)
+* Contributors: Mete Fatih Cırıt, Ryohsuke Mitsudome
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix: tf2 uses hpp headers in rolling (and is backported) (`#11620 <https://github.com/autowarefoundation/autoware_universe/issues/11620>`_)
+* feat(freespace_planning_algorithms): update for A* python wrapper (`#8890 <https://github.com/autowarefoundation/autoware_universe/issues/8890>`_)
+* Contributors: Ryohsuke Mitsudome, TakumIto, Tim Clephas
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 * style(pre-commit): update to clang-format-20 (`#11088 <https://github.com/autowarefoundation/autoware_universe/issues/11088>`_)

@@ -62,37 +62,41 @@ const std::unordered_map<std::string, tier4_perception_msgs::msg::TrafficLightEl
      {"down_right", tier4_perception_msgs::msg::TrafficLightElement::DOWN_RIGHT_ARROW},
      {"cross", tier4_perception_msgs::msg::TrafficLightElement::CROSS}});
 
-tier4_perception_msgs::msg::TrafficLightElement::_color_type convertColorStringtoT4(
+tier4_perception_msgs::msg::TrafficLightElement::_color_type convert_color_string_to_t4(
   const std::string & label)
 {
   return at_or(string2color, label, tier4_perception_msgs::msg::TrafficLightElement::UNKNOWN);
 }
 
-tier4_perception_msgs::msg::TrafficLightElement::_shape_type convertShapeStringtoT4(
+tier4_perception_msgs::msg::TrafficLightElement::_shape_type convert_shape_string_to_t4(
   const std::string & label)
 {
   return at_or(string2shape, label, tier4_perception_msgs::msg::TrafficLightElement::UNKNOWN);
 }
 
-std::string convertColorT4toString(
+std::string convert_color_t4_to_string(
   const tier4_perception_msgs::msg::TrafficLightElement::_color_type & label)
 {
   return at_or(color2string, label, std::string("unknown"));
 }
 
-std::string convertShapeT4toString(
+std::string convert_shape_t4_to_string(
   const tier4_perception_msgs::msg::TrafficLightElement::_shape_type & label)
 {
   return at_or(shape2string, label, std::string("unknown"));
 }
 
-bool isColorLabel(const std::string & label)
+bool is_color_label(const std::string & label)
 {
-  return convertColorStringtoT4(label) != tier4_perception_msgs::msg::TrafficLightElement::UNKNOWN;
+  return convert_color_string_to_t4(label) !=
+         tier4_perception_msgs::msg::TrafficLightElement::UNKNOWN;
 }
 
-bool is_harsh_backlight(const cv::Mat & img, const double backlight_threshold)
+double compute_brightness(const cv::Mat & img)
 {
+  // based on collected images
+  constexpr double mean_brightness = 112.5;
+
   if (img.empty()) {
     return false;
   }
@@ -100,9 +104,9 @@ bool is_harsh_backlight(const cv::Mat & img, const double backlight_threshold)
   cv::cvtColor(img, y_cr_cb, cv::COLOR_RGB2YCrCb);
 
   const cv::Scalar mean_values = cv::mean(y_cr_cb);
-  const double intensity = (mean_values[0] - 112.5) / 112.5;
 
-  return backlight_threshold <= intensity;
+  // use Y to compute relative brightness based on mean_brightness
+  return (mean_values[0] - mean_brightness) / mean_brightness;
 }
 
 }  // namespace utils

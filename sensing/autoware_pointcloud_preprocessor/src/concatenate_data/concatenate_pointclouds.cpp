@@ -99,7 +99,7 @@ PointCloudConcatenationComponent::PointCloudConcatenationComponent(
   // Cloud info
   {
     concatenation_info_manager_ =
-      std::make_unique<ConcatenationInfoManager>("naive", input_topics_);
+      std::make_unique<ConcatenationInfoManager>(MatchingStrategyType::naive, input_topics_);
   }
 
   // Output Publishers
@@ -126,7 +126,7 @@ PointCloudConcatenationComponent::PointCloudConcatenationComponent(
 
     // First input_topics_.size () filters are valid
     for (size_t d = 0; d < input_topics_.size(); ++d) {
-      cloud_stdmap_.insert(std::make_pair(input_topics_[d], nullptr));
+      cloud_stdmap_.emplace(input_topics_[d], nullptr);
       cloud_stdmap_tmp_ = cloud_stdmap_;
 
       // CAN'T use auto type here.

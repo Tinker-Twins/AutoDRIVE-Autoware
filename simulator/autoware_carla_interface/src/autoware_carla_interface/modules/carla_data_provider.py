@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.sr/bin/env python
-
 """Modified CARLA Data Provider from CARLA scenario runner."""
 
 from __future__ import print_function
@@ -160,7 +159,8 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
         for key in CarlaDataProvider._actor_transform_map:
             if key.id == actor.id:
                 # The velocity location information is the entire behavior tree updated every tick
-                # The ego vehicle is created before the behavior tree tick, so exception handling needs to be added
+                # The ego vehicle is created before the behavior tree tick, so exception
+                # handling needs to be added
                 if CarlaDataProvider._actor_transform_map[key] is None:
                     return actor.get_transform()
                 return CarlaDataProvider._actor_transform_map[key]
@@ -190,7 +190,13 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
         """Set the world and world settings."""
         CarlaDataProvider._world = world
         CarlaDataProvider._sync_flag = world.get_settings().synchronous_mode
-        CarlaDataProvider._map = world.get_map()
+        try:
+            CarlaDataProvider._map = world.get_map()
+        except RuntimeError as error:
+            # Some CARLA levels (e.g. certain 0.10 maps) do not expose parseable
+            # OpenDRIVE metadata. Continue without a map instead of aborting.
+            print("WARNING: CarlaDataProvider couldn't load the map: {}".format(error))
+            CarlaDataProvider._map = None
         CarlaDataProvider._blueprint_library = world.get_blueprint_library()
         CarlaDataProvider.generate_spawn_points()
         CarlaDataProvider.prepare_map()
@@ -245,27 +251,48 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
         return [(getattr(carla.WeatherParameters, x), format_name(x)) for x in presets]
 
     @staticmethod
-    def prepare_map():
-        """Set the current map and loads all traffic lights for this map to_traffic_light_map."""
-        if CarlaDataProvider._map is None:
+    def _load_map():
+        """Load the OpenDRIVE map, tolerating levels without parseable metadata."""
+        if CarlaDataProvider._map is not None:
+            return
+        try:
             CarlaDataProvider._map = CarlaDataProvider._world.get_map()
+        except RuntimeError as error:
+            # Traffic light registration relies on world actors, not the
+            # OpenDRIVE map, so it still works without a parseable map.
+            print("WARNING: CarlaDataProvider couldn't load the map: {}".format(error))
+            CarlaDataProvider._map = None
 
-        # Parse all traffic lights
+    @staticmethod
+    def _register_traffic_lights():
+        """Register all traffic lights in the world into _traffic_light_map."""
         CarlaDataProvider._traffic_light_map.clear()
         for traffic_light in CarlaDataProvider._world.get_actors().filter("*traffic_light*"):
-            if traffic_light not in list(CarlaDataProvider._traffic_light_map):
-                CarlaDataProvider._traffic_light_map[traffic_light] = traffic_light.get_transform()
-            else:
+            if traffic_light in list(CarlaDataProvider._traffic_light_map):
                 raise KeyError(
                     "Traffic light '{}' already registered. Cannot register twice!".format(
                         traffic_light.id
                     )
                 )
+            CarlaDataProvider._traffic_light_map[traffic_light] = traffic_light.get_transform()
+
+    @staticmethod
+    def prepare_map():
+        """Set the current map and loads all traffic lights for this map to_traffic_light_map."""
+        CarlaDataProvider._load_map()
+        CarlaDataProvider._register_traffic_lights()
 
     @staticmethod
     def generate_spawn_points():
         """Generate spawn points for the current map."""
-        spawn_points = list(CarlaDataProvider.get_map(CarlaDataProvider._world).get_spawn_points())
+        try:
+            carla_map = CarlaDataProvider.get_map(CarlaDataProvider._world)
+            spawn_points = list(carla_map.get_spawn_points())
+        except RuntimeError as error:
+            # Without parseable OpenDRIVE metadata (e.g. some CARLA 0.10 levels)
+            # there are no map spawn points; continue with an empty list.
+            print("WARNING: CarlaDataProvider couldn't generate spawn points: {}".format(error))
+            spawn_points = []
         CarlaDataProvider._rng.shuffle(spawn_points)
         CarlaDataProvider._spawn_points = spawn_points
         CarlaDataProvider._spawn_index = 0
@@ -404,7 +431,8 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
 
             blueprint = CarlaDataProvider._rng.choice(blueprints)
         except ValueError:
-            # The model is not part of the blueprint library. Let's take a default one for the given category
+            # The model is not part of the blueprint library. Let's take a default one
+            # for the given category
             bp_filter = "vehicle.*"
             new_model = _actor_blueprint_categories[actor_category]
             if new_model != "":
@@ -420,9 +448,8 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
         if color:
             if not blueprint.has_attribute("color"):
                 print(
-                    "WARNING: Cannot set Color ({}) for actor {} due to missing blueprint attribute".format(
-                        color, blueprint.id
-                    )
+                    "WARNING: Cannot set Color ({}) for actor {} "
+                    "due to missing blueprint attribute".format(color, blueprint.id)
                 )
             else:
                 default_color_rgba = blueprint.get_attribute("color").as_color()
@@ -434,9 +461,8 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
                 except ValueError:
                     # Color can't be set for this vehicle
                     print(
-                        "WARNING: Color ({}) cannot be set for actor {}. Using instead: ({})".format(
-                            color, blueprint.id, default_color
-                        )
+                        "WARNING: Color ({}) cannot be set for actor {}. "
+                        "Using instead: ({})".format(color, blueprint.id, default_color)
                     )
                     blueprint.set_attribute("color", default_color)
         else:
@@ -486,6 +512,53 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
         return actors
 
     @staticmethod
+    def _spawn_actor_random(blueprint):
+        """Retry random map spawn points until one succeeds; return (actor, spawn_point)."""
+        actor = None
+        spawn_point = None
+        while not actor:
+            spawn_point = CarlaDataProvider._rng.choice(CarlaDataProvider._spawn_points)
+            actor = CarlaDataProvider._world.try_spawn_actor(blueprint, spawn_point)
+        return actor, spawn_point
+
+    @staticmethod
+    def _spawn_actor_at(blueprint, model, spawn_point):
+        """Spawn an actor at a fixed transform, lifting non-prop models off the ground."""
+        # For non prop models, slightly lift the actor to avoid collisions with the ground
+        z_offset = 0.2 if "prop" not in model else 0
+
+        # DO NOT USE spawn_point directly, as this will modify spawn_point permanently
+        _spawn_point = carla.Transform(carla.Location(), spawn_point.rotation)
+        _spawn_point.location.x = spawn_point.location.x
+        _spawn_point.location.y = spawn_point.location.y
+        _spawn_point.location.z = spawn_point.location.z + z_offset
+        return CarlaDataProvider._world.try_spawn_actor(blueprint, _spawn_point)
+
+    @staticmethod
+    def _spawn_actor(blueprint, model, spawn_point, random_location):
+        """Spawn an actor, handling random placement and the no-spawn-points fallback.
+
+        Returns (actor, spawn_point), where spawn_point is the transform the actor
+        was registered against.
+        """
+        if random_location and not CarlaDataProvider._spawn_points:
+            # No map spawn points (e.g. CARLA levels without parseable OpenDRIVE
+            # metadata). Fall back to the map origin so the default launch path
+            # can still bring up the ego vehicle; the caller can pass an explicit
+            # spawn_point for a more suitable location.
+            print(
+                "WARNING: No map spawn points available for random placement; "
+                "falling back to the map origin."
+            )
+            spawn_point = carla.Transform()
+            return CarlaDataProvider._spawn_actor_at(blueprint, model, spawn_point), spawn_point
+
+        if random_location:
+            return CarlaDataProvider._spawn_actor_random(blueprint)
+
+        return CarlaDataProvider._spawn_actor_at(blueprint, model, spawn_point), spawn_point
+
+    @staticmethod
     def request_new_actor(
         model,
         spawn_point,
@@ -502,22 +575,9 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
             model, rolename, color, actor_category, attribute_filter
         )
 
-        if random_location:
-            actor = None
-            while not actor:
-                spawn_point = CarlaDataProvider._rng.choice(CarlaDataProvider._spawn_points)
-                actor = CarlaDataProvider._world.try_spawn_actor(blueprint, spawn_point)
-
-        else:
-            # For non prop models, slightly lift the actor to avoid collisions with the ground
-            z_offset = 0.2 if "prop" not in model else 0
-
-            # DO NOT USE spawn_point directly, as this will modify spawn_point permanently
-            _spawn_point = carla.Transform(carla.Location(), spawn_point.rotation)
-            _spawn_point.location.x = spawn_point.location.x
-            _spawn_point.location.y = spawn_point.location.y
-            _spawn_point.location.z = spawn_point.location.z + z_offset
-            actor = CarlaDataProvider._world.try_spawn_actor(blueprint, _spawn_point)
+        actor, spawn_point = CarlaDataProvider._spawn_actor(
+            blueprint, model, spawn_point, random_location
+        )
 
         if actor is None:
             print(
@@ -551,7 +611,12 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def request_new_actors(actor_list, attribute_filter=None, tick=True):
-        """Series of actor in batch. If this was successful, the new actors are returned, None otherwise."""
+        """
+        Series of actor in batch.
+
+        If this was successful, the new actors are returned, None otherwise.
+
+        """
         SpawnActor = carla.command.SpawnActor  # pylint: disable=invalid-name
         PhysicsCommand = carla.command.SetSimulatePhysics  # pylint: disable=invalid-name
         FutureActor = carla.command.FutureActor  # pylint: disable=invalid-name
@@ -676,7 +741,9 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
                 try:
                     spawn_point = spawn_points[i]
                 except IndexError:
-                    print("The amount of spawn points is lower than the amount of vehicles spawned")
+                    print(
+                        "The amount of spawn points is lower than the amount " "of vehicles spawned"
+                    )
                     break
 
             if spawn_point:
@@ -720,7 +787,12 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def get_actor_by_id(actor_id):
-        """Get an actor from the pool by using its ID. If the actor does not exist, None is returned."""
+        """
+        Get an actor from the pool by using its ID.
+
+        If the actor does not exist, None is returned.
+
+        """
         print(CarlaDataProvider._carla_actor_pool)
         if actor_id in CarlaDataProvider._carla_actor_pool:
             return CarlaDataProvider._carla_actor_pool[actor_id]
@@ -753,7 +825,7 @@ class CarlaDataProvider(object):  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def remove_actors_in_surrounding(location, distance):
-        """Remove all actors from the pool that are closer than distance to the provided location."""
+        """Remove all actors from the pool that are closer than distance to provided location."""
         for actor_id in CarlaDataProvider._carla_actor_pool.copy():
             if (
                 CarlaDataProvider._carla_actor_pool[actor_id].get_location().distance(location)
@@ -829,7 +901,12 @@ class GameTime(object):
 
     @staticmethod
     def on_carla_tick(timestamp):
-        """Handle the callback receiving the CARLA time. Update time only when the frame is more recent than the last frame."""
+        """
+        Handle the callback receiving the CARLA time.
+
+        Update time only when the frame is more recent than the last frame.
+
+        """
         if GameTime._last_frame < timestamp.frame:
             frames = timestamp.frame - GameTime._last_frame if GameTime._init else 1
             GameTime._current_game_time += timestamp.delta_seconds * frames

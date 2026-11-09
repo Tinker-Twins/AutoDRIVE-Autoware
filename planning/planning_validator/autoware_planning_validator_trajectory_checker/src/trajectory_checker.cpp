@@ -23,7 +23,7 @@
 #include <autoware_utils/ros/update_param.hpp>
 #include <rclcpp/rclcpp.hpp>
 
-#include <angles/angles/angles.h>
+#include <angles/angles.h>
 
 #include <memory>
 #include <string>
@@ -33,7 +33,7 @@ namespace autoware::planning_validator
 using autoware_utils::get_or_declare_parameter;
 
 void TrajectoryChecker::init(
-  rclcpp::Node & node, const std::string & name,
+  autoware::agnocast_wrapper::Node & node, const std::string & name,
   const std::shared_ptr<PlanningValidatorContext> & context)
 {
   module_name_ = name;
@@ -48,7 +48,7 @@ void TrajectoryChecker::init(
   setup_diag();
 }
 
-void TrajectoryChecker::setup_parameters(rclcpp::Node & node)
+void TrajectoryChecker::setup_parameters(autoware::agnocast_wrapper::Node & node)
 {
   const int default_handling_value = get_or_declare_parameter<int>(node, "default_handling_type");
 
@@ -614,11 +614,11 @@ bool TrajectoryChecker::check_valid_forward_trajectory_length()
   const auto & trajectory = *data->current_trajectory;
   const auto & ego_pose = data->current_kinematics->pose.pose;
 
-  const auto ego_speed = std::abs(data->current_kinematics->twist.twist.linear.x);
-  if (ego_speed < 1.0 / 3.6) {
-    return true;  // Ego is almost stopped.
+  if (context_->vehicle_stop_checker_->isVehicleStopped()) {
+    return true;
   }
 
+  const auto ego_speed = std::abs(data->current_kinematics->twist.twist.linear.x);
   const auto forward_length = autoware::motion_utils::calcSignedArcLength(
     trajectory.points, ego_pose.position, trajectory.points.size() - 1);
 
@@ -643,6 +643,10 @@ bool TrajectoryChecker::check_trajectory_shift()
   const auto & data = context_->data;
   if (!params_.trajectory_shift.enable || !data->last_valid_trajectory) {
     return is_valid;
+  }
+
+  if (context_->vehicle_stop_checker_->isVehicleStopped()) {
+    return true;
   }
 
   auto & status = context_->validation_status;

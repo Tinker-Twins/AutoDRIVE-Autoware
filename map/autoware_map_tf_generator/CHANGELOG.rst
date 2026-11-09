@@ -2,6 +2,64 @@
 Changelog for package autoware_map_tf_generator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* feat(autoware_map_tf_generator): add a node design for vector_map_tf_generator (`#13297 <https://github.com/autowarefoundation/autoware_universe/issues/13297>`_)
+  * feat(autoware_map_tf_generator): add a node design for vector_map_tf_generator
+  Describe the interfaces, parameters and process of the vector map TF
+  generator as a system design node file.
+  * fix: update global to remap_target for various nodes in YAML configurations
+  ---------
+* fix: declare the dependencies the simulator, e2e and map packages use (`#13209 <https://github.com/autowarefoundation/autoware_universe/issues/13209>`_)
+  * fix: declare the dependencies the simulator, e2e and map packages use
+  Three packages use headers or symbols of packages that they never declare. Add the 12 missing <depend> entries.
+  * fix: declare tf2 in tier4_dummy_object_rviz_plugin
+  The plugin uses tf2::Transform and tf2::Quaternion directly, but only tf2_geometry_msgs and tf2_ros were declared.
+  ---------
+* refactor(map): move node design files into each package (`#13094 <https://github.com/autowarefoundation/autoware_universe/issues/13094>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* feat(map_tf_generator): apply `agnocast_wrapper::Node` to `map_tf_generator` (`#12832 <https://github.com/autowarefoundation/autoware_universe/issues/12832>`_)
+  apply agnocast_wrapper::Node
+* Contributors: Koichi Imai, Mete Fatih Cırıt, Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+
+0.50.0 (2026-02-14)
+-------------------
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* feat(autoware_lanelet2_utils): replace from/toBinMsg (Map and Localization Component) (`#11787 <https://github.com/autowarefoundation/autoware_universe/issues/11787>`_)
+  * localization component toBinMsg replacement
+  * map component fromBinMsg replacement
+  * localization component fromBinMsg replacement
+  * remove unused dep from localization/autoware_pose_estimator_arbiter
+  ---------
+* Contributors: Ryohsuke Mitsudome, Sarun MUKDAPITAK
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix: tf2 uses hpp headers in rolling (and is backported) (`#11620 <https://github.com/autowarefoundation/autoware_universe/issues/11620>`_)
+* chore: update maintainer (`#11373 <https://github.com/autowarefoundation/autoware_universe/issues/11373>`_)
+  * chore: update maintainer
+  remove Ryu Yamamoto
+  * chore: update maintainer
+  remove Kento Yabuuchi
+  * chore: update maintainer
+  remove Shintaro Sakoda
+  ---------
+* Contributors: Motz, Ryohsuke Mitsudome, Tim Clephas
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

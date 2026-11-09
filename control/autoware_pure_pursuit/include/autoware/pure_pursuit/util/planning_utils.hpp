@@ -17,33 +17,23 @@
 
 #define EIGEN_MPL2_ONLY
 
-#include "interpolate.hpp"
+#include "autoware/pure_pursuit/log_writer.hpp"
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <rclcpp/rclcpp.hpp>
+#include <tf2/transform_datatypes.hpp>
+#include <tf2/utils.hpp>
+#include <tf2_eigen/tf2_eigen.hpp>
 
 #include <autoware_planning_msgs/msg/trajectory.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
-
-#include <tf2/transform_datatypes.h>
-#include <tf2/utils.h>
-
-#ifdef ROS_DISTRO_GALACTIC
-#include <tf2_eigen/tf2_eigen.h>
-#include <tf2_geometry_msgs/tf2_geometry_msgs.h>
-#else
-#include <tf2_eigen/tf2_eigen.hpp>
-
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#endif
 
 #include <memory>
 #include <utility>
 #include <vector>
-
-#define PLANNING_UTILS_LOGGER "planning_utils"
 
 namespace autoware::pure_pursuit
 {
@@ -72,7 +62,9 @@ std::pair<bool, int32_t> findClosestIdxWithDistAngThr(
   const geometry_msgs::msg::Pose & current_pose, const double th_dist = 3.0,
   const double th_yaw = M_PI_2);
 
-int8_t getLaneDirection(const std::vector<geometry_msgs::msg::Pose> & poses, double th_dist = 0.5);
+int8_t getLaneDirection(
+  const LogWriter & writer, const std::vector<geometry_msgs::msg::Pose> & poses,
+  double th_dist = 0.5);
 
 double normalizeEulerAngle(const double euler);
 

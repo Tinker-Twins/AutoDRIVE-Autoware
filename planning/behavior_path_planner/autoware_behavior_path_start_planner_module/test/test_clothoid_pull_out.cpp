@@ -20,7 +20,6 @@
 #include <autoware/behavior_path_start_planner_module/util.hpp>
 #include <autoware/planning_test_manager/autoware_planning_test_manager_utils.hpp>
 #include <autoware/route_handler/route_handler.hpp>
-#include <autoware_lanelet2_extension/utility/query.hpp>
 #include <autoware_test_utils/autoware_test_utils.hpp>
 
 #include <gtest/gtest.h>
@@ -85,7 +84,10 @@ TEST_F(TestClothoidPullOut, GenerateValidClothoidPullOutPath)
   // Test data files to be tested
   // latter data files are commented out because they fail
   const std::vector<std::string> yaml_files = {
-    "route_data2.1.yaml", "route_data2.2.yaml", "route_data4.1.yaml", "route_data4.2.yaml",
+    "route_data2.1.yaml",
+    "route_data2.2.yaml",
+    "route_data4.1.yaml",
+    "route_data4.2.yaml",
     // "route_data2.3.yaml", "route_data3.1.yaml", "route_data3.2.yaml", "route_data3.3.yaml",
     // "route_data4.3.yaml"
   };

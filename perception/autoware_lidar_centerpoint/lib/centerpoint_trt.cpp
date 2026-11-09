@@ -19,6 +19,7 @@
 #include "autoware/lidar_centerpoint/preprocess/preprocess_kernel.hpp"
 
 #include <autoware/cuda_utils/cuda_utils.hpp>
+#include <autoware/point_types/memory.hpp>
 #include <autoware_utils/math/constants.hpp>
 #include <autoware_utils/ros/diagnostics_interface.hpp>
 
@@ -40,14 +41,14 @@ CenterPointTRT::CenterPointTRT(
   const DensificationParam & densification_param, const CenterPointConfig & config)
 : config_(config)
 {
+  cudaStreamCreate(&stream_);
+
   vg_ptr_ = std::make_unique<VoxelGenerator>(densification_param, config_, stream_);
   pre_proc_ptr_ = std::make_unique<PreprocessCuda>(config_, stream_);
   post_proc_ptr_ = std::make_unique<PostProcessCUDA>(config_, stream_);
 
   initPtr();
   initTrt(encoder_param, head_param);
-
-  cudaStreamCreate(&stream_);
 }
 
 CenterPointTRT::~CenterPointTRT()
@@ -217,17 +218,34 @@ bool CenterPointTRT::preprocess(
 {
   using autoware::cuda_utils::clear_async;
 
+  // The voxel generator strides the buffer by sizeof(InputPointType), so a prefix-compatible but
+  // wider layout would be misread.
+  if (
+    !autoware::point_types::is_data_layout_compatible_with_point_xyzirc(
+      input_pointcloud_msg_ptr->fields) ||
+    input_pointcloud_msg_ptr->point_step != sizeof(InputPointType)) {
+    RCLCPP_ERROR_ONCE(
+      rclcpp::get_logger(config_.logger_name_.c_str()),
+      "Expected PointXYZIRC (point_step %zu), got %u. Skipping.", sizeof(InputPointType),
+      input_pointcloud_msg_ptr->point_step);
+    return false;
+  }
+
   bool is_success = vg_ptr_->enqueuePointCloud(input_pointcloud_msg_ptr, tf_buffer);
   if (!is_success) {
     return false;
   }
 
+  const auto points_capacity_size = config_.cloud_capacity_ * config_.point_feature_size_;
+  clear_async(points_aux_d_.get(), points_capacity_size, stream_);
+  clear_async(points_d_.get(), points_capacity_size, stream_);
   clear_async(num_voxels_d_.get(), 1, stream_);
   clear_async(voxels_buffer_d_.get(), voxels_buffer_size_, stream_);
   clear_async(mask_d_.get(), mask_size_, stream_);
   clear_async(voxels_d_.get(), voxels_size_, stream_);
   clear_async(coordinates_d_.get(), coordinates_size_, stream_);
   clear_async(num_points_per_voxel_d_.get(), config_.max_voxel_size_, stream_);
+
   CHECK_CUDA_ERROR(cudaStreamSynchronize(stream_));
 
   const std::size_t count = vg_ptr_->generateSweepPoints(points_aux_d_.get());

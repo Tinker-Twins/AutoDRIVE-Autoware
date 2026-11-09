@@ -17,8 +17,7 @@ $$
 where $\tilde{\omega}$ denotes observed angular velocity, $\omega$ denotes true angular velocity, $b$ denotes an offset, $s$ denotes the scale, and $n$ denotes a gaussian noise.
 We also assume that $n\sim\mathcal{N}(0, \sigma^2)$.
 
-<!-- TODO(TIER IV): Make this repository public or change the link. -->
-<!-- Use the value estimated by [deviation_estimator](https://github.com/tier4/calibration_tools/tree/main/localization/deviation_estimation_tools) as the parameters for this node. -->
+<!-- Use the value estimated by [deviation_estimator](https://github.com/autowarefoundation/autoware_tools/tree/main/localization/deviation_estimation_tools) as the parameters for this node. -->
 
 ### Input
 
@@ -44,6 +43,8 @@ We also assume that $n\sim\mathcal{N}(0, \sigma^2)$.
 | `angular_velocity_stddev_zz` | double | yaw rate standard deviation imu_link [rad/s]     |
 | `acceleration_stddev`        | double | acceleration standard deviation imu_link [m/s^2] |
 
+**Note:** The angular velocity offset values introduce a fixed compensation that is not considered in the gyro bias estimation. If the `on_off_correction.correct_for_dynamic_bias` flag and the `on_off_correction.correct_for_static_bias` flags are enabled, automatically the `correct_for_static_bias` will be disabled to avoid correction errors.
+
 ## gyro_bias_estimator
 
 `gyro_bias_validator` is a node that validates the bias of the gyroscope. It subscribes to the `sensor_msgs::msg::Imu` topic and validate if the bias of the gyroscope is within the specified range.
@@ -64,7 +65,7 @@ Currently, it is possible to use methods other than NDT as a `pose_source` for A
 
 In the future, with careful implementation for pose errors, the IMU bias estimated by NDT could potentially be used not only for validation but also for online calibration.
 
-The Extended Kalman Filter (EKF) is used for scale estimation. The NDT pose is used as ground truth, and we assume it's accurate enough to provide long-term convergence for the correct scale observation.
+The Extended Kalman Filter (EKF) is used for scale estimation. The NDT pose is used as ground truth, and we assume it's accurate enough to provide long-term convergence for the correct scale observation, the EKF filter includes an initial checking and it requires N amount of consecutive in bounds samples to initialize `samples_in_bounds_to_init` , otherwise retries up to the value set on `max_reinitialization_retries` before triggering an error.
 
 ### Output
 
@@ -86,33 +87,35 @@ Note that this node also uses `angular_velocity_offset_x`, `angular_velocity_off
 
 ### Parameters (Scale estimation)
 
-| Name                                  | Type   | Description                                                            |
-| ------------------------------------- | ------ | ---------------------------------------------------------------------- |
-| `estimate_scale_init`                 | double | Initial value for scale estimation                                     |
-| `min_allowed_scale`                   | double | Minimum allowed scale value                                            |
-| `max_allowed_scale`                   | double | Maximum allowed scale value                                            |
-| `threshold_to_estimate_scale`         | double | Minimum yaw rate required to estimate scale                            |
-| `percentage_scale_rate_allow_correct` | double | Allowed percentage change with respect to current scale for correction |
-| `alpha`                               | double | Filter coefficient for scale (complementary filter)                    |
-| `delay_gyro_ms`                       | int    | Delay applied to gyro data in milliseconds                             |
-| `samples_filter_pose_rate`            | int    | Number of samples for pose rate filtering                              |
-| `samples_filter_gyro_rate`            | int    | Number of samples for gyro rate filtering                              |
-| `alpha_gyro`                          | double | Filter coefficient for gyro rate                                       |
-| `buffer_size_gyro`                    | int    | Buffer size for gyro data                                              |
-| `alpha_ndt_rate`                      | double | Filter coefficient for NDT rate                                        |
-| `ekf_rate.max_variance_p`             | double | Maximum allowed variance for EKF rate estimation                       |
-| `ekf_rate.variance_p_after`           | double | Variance after initialization for EKF rate estimation                  |
-| `ekf_rate.process_noise_q`            | double | Process noise for EKF rate estimation                                  |
-| `ekf_rate.process_noise_q_after`      | double | Process noise after initialization for EKF rate estimation             |
-| `ekf_rate.measurement_noise_r`        | double | Measurement noise for EKF rate estimation                              |
-| `ekf_rate.measurement_noise_r_after`  | double | Measurement noise after initialization for EKF rate estimation         |
-| `ekf_rate.samples_to_init`            | int    | Number of samples to initialize EKF rate estimation                    |
-| `ekf_rate.min_covariance`             | double | Minimum covariance for EKF rate estimation                             |
-| `ekf_angle.process_noise_q_angle`     | double | Process noise for EKF angle estimation                                 |
-| `ekf_angle.variance_p_angle`          | double | Initial variance for EKF angle estimation                              |
-| `ekf_angle.measurement_noise_r_angle` | double | Measurement noise for EKF angle estimation                             |
-| `ekf_angle.min_covariance_angle`      | double | Minimum covariance for EKF angle estimation                            |
-| `ekf_angle.decay_coefficient`         | double | Decay coefficient for EKF angle estimation                             |
+| Name                                     | Type   | Description                                                            |
+| ---------------------------------------- | ------ | ---------------------------------------------------------------------- |
+| `estimate_scale_init`                    | double | Initial value for scale estimation                                     |
+| `min_allowed_scale`                      | double | Minimum allowed scale value                                            |
+| `max_allowed_scale`                      | double | Maximum allowed scale value                                            |
+| `threshold_to_estimate_scale`            | double | Minimum yaw rate required to estimate scale                            |
+| `percentage_scale_rate_allow_correct`    | double | Allowed percentage change with respect to current scale for correction |
+| `alpha`                                  | double | Filter coefficient for scale (complementary filter)                    |
+| `delay_gyro_ms`                          | int    | Delay applied to gyro data in milliseconds                             |
+| `samples_filter_pose_rate`               | int    | Number of samples for pose rate filtering                              |
+| `samples_filter_gyro_rate`               | int    | Number of samples for gyro rate filtering                              |
+| `alpha_gyro`                             | double | Filter coefficient for gyro rate                                       |
+| `buffer_size_gyro`                       | int    | Buffer size for gyro data                                              |
+| `alpha_ndt_rate`                         | double | Filter coefficient for NDT rate                                        |
+| `ekf_rate.max_variance_p`                | double | Maximum allowed variance for EKF rate estimation                       |
+| `ekf_rate.variance_p_after`              | double | Variance after initialization for EKF rate estimation                  |
+| `ekf_rate.process_noise_q`               | double | Process noise for EKF rate estimation                                  |
+| `ekf_rate.process_noise_q_after`         | double | Process noise after initialization for EKF rate estimation             |
+| `ekf_rate.measurement_noise_r`           | double | Measurement noise for EKF rate estimation                              |
+| `ekf_rate.measurement_noise_r_after`     | double | Measurement noise after initialization for EKF rate estimation         |
+| `ekf_rate.samples_to_init`               | int    | Number of samples to initialize EKF rate estimation                    |
+| `ekf_rate.min_covariance`                | double | Minimum covariance for EKF rate estimation                             |
+| `ekf_angle.process_noise_q_angle`        | double | Process noise for EKF angle estimation                                 |
+| `ekf_angle.variance_p_angle`             | double | Initial variance for EKF angle estimation                              |
+| `ekf_angle.measurement_noise_r_angle`    | double | Measurement noise for EKF angle estimation                             |
+| `ekf_angle.min_covariance_angle`         | double | Minimum covariance for EKF angle estimation                            |
+| `ekf_angle.decay_coefficient`            | double | Decay coefficient for EKF angle estimation                             |
+| `ekf_angle.samples_in_bounds_to_init`    | int    | Number of samples within bounds required to initialize EKF angle       |
+| `ekf_angle.max_reinitialization_retries` | int    | Maximum number of reinitialization retries for EKF angle estimation    |
 
 ## IMU scale/bias injection
 
@@ -133,3 +136,34 @@ In order to test the result of the scale and bias estimation for the gyro, an op
 | `bias_on_purpose`  | double | Value to inject as bias                                             |
 | `drift_scale`      | double | Value to add to the scale value every loop, to simulate scale drift |
 | `drift_bias`       | double | Value to add to the bias value every loop, to simulate bias drift   |
+
+## IMU Correction control
+
+These parameters control how gyroscope bias and scale are corrected. **Only one bias-correction method should be enabled at a time.**  
+If both flags are enabled, **static bias correction is automatically disabled**.
+
+### Static Bias Correction (`correct_for_static_bias`)
+
+- Offset values must be precomputed and stored in the configuration file under the parameter:
+  `angular_velocity_offset_[x, y, z]`
+- Applies these offsets directly to the raw gyroscope data:
+  `~/input/imu_raw`
+  -Should be used only if the gyroscope offset doesn't change along the time.
+
+### Dynamic Bias Correction (`correct_for_dynamic_bias`)
+
+- Uses bias estimates published on:
+  `~/output/gyro_bias`
+- Bias is estimated with the help of the odometry data:
+  `~/input/odometry`
+- The estimated bias is applied to correct the raw gyroscope data:
+  `~/input/imu_raw`
+  -Should be used when the gyroscope offset is changing along the time and odometry data is accessible.
+
+### Parameters
+
+| Name                                         | Type | Description                                                |
+| -------------------------------------------- | ---- | ---------------------------------------------------------- |
+| `on_off_correction.correct_for_static_bias`  | bool | Enable or disable static bias correction (default: true)   |
+| `on_off_correction.correct_for_dynamic_bias` | bool | Enable or disable dynamic bias correction (default: false) |
+| `on_off_correction.correct_for_scale`        | bool | Enable or disable scale correction (default: false)        |

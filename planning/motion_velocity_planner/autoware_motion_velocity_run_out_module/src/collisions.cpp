@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "collision.hpp"
 #include "parameters.hpp"
 #include "types.hpp"
 
@@ -23,6 +24,7 @@
 #include <autoware/universe_utils/geometry/geometry.hpp>
 #include <autoware/universe_utils/math/normalization.hpp>
 #include <rclcpp/logger.hpp>
+#include <tf2/utils.hpp>
 
 #include <autoware_perception_msgs/msg/predicted_object.hpp>
 #include <autoware_planning_msgs/msg/trajectory_point.hpp>
@@ -33,8 +35,6 @@
 #include <boost/geometry/algorithms/within.hpp>
 #include <boost/geometry/index/predicates.hpp>
 
-#include <tf2/utils.h>
-
 #include <algorithm>
 #include <iomanip>
 #include <iterator>
@@ -43,7 +43,6 @@
 
 namespace autoware::motion_velocity_planner::run_out
 {
-
 namespace
 {
 bool is_same_direction(const TimeOverlapInterval & ego, const Parameters & params)
@@ -118,7 +117,7 @@ FootprintIntersection calculate_footprint_intersection(
 std::pair<autoware_planning_msgs::msg::TrajectoryPoint, double>
 calculate_closest_interpolated_point_and_arc_length(
   const std::vector<autoware_planning_msgs::msg::TrajectoryPoint> & trajectory,
-  const universe_utils::Point2d & p, const double longitudinal_offset = 0.0)
+  const universe_utils::Point2d & p, const double longitudinal_offset)
 {
   autoware_planning_msgs::msg::TrajectoryPoint trajectory_point;
   geometry_msgs::msg::Point pt;
@@ -229,17 +228,6 @@ std::vector<FootprintIntersection> calculate_intersections(
   return intersections;
 }
 
-struct TimeOverlapIntervalPair
-{
-  TimeOverlapInterval ego;
-  TimeOverlapInterval object;
-
-  TimeOverlapIntervalPair(TimeOverlapInterval e, TimeOverlapInterval o)
-  : ego(std::move(e)), object(std::move(o))
-  {
-  }
-};
-
 void create_overlap(
   std::vector<TimeOverlapIntervalPair> & overlap_intervals,
   const std::vector<FootprintIntersection> & intersections, const size_t entering_id,
@@ -337,25 +325,42 @@ void calculate_overlapping_collision(
          << "]/ego_vel[" << ego.first_intersection.ego_vel << "]";
       c.explanation = ss.str();
     }
-  } else if (is_opposite_direction(ego, params)) {
-    // predict time when collision would occur by finding time when arc lengths are equal
-    const auto overlap_length =
-      ego.last_intersection.arc_length - ego.first_intersection.arc_length;
-    const auto ego_overlap_duration =
-      ego.last_intersection.ego_time - ego.first_intersection.ego_time;
-    const auto object_overlap_duration =
-      object.last_intersection.object_time - object.first_intersection.object_time;
-    const auto ego_vel = overlap_length / ego_overlap_duration;
-    const auto obj_vel = overlap_length / object_overlap_duration;
-    const auto lon_buffer = std::min(overlap_length, 4.0);
-    const auto collision_time_within_overlap = (overlap_length - lon_buffer) / (ego_vel + obj_vel);
-    // TODO(Maxime): we need to correctly account for the agents' longitudinal offsets
-    c.ego_collision_time += collision_time_within_overlap;
+    return;
+  }
+
+  // keeping original behavior
+  if (!is_opposite_direction(ego, params)) {
+    return;
+  }
+
+  // predict time when collision would occur by finding time when arc lengths are equal
+  const auto overlap_length = ego.last_intersection.arc_length - ego.first_intersection.arc_length;
+  const auto ego_overlap_duration =
+    ego.last_intersection.ego_time - ego.first_intersection.ego_time;
+  const auto object_overlap_duration =
+    object.last_intersection.object_time - object.first_intersection.object_time;
+
+  // degenerate (point-like) overlap: no length or no duration to estimate velocities from
+  if (
+    std::abs(overlap_length) < 1e-3 || std::abs(ego_overlap_duration) < 1e-3 ||
+    std::abs(object_overlap_duration) < 1e-3) {
     std::stringstream ss;
     ss << std::setprecision(2) << "coll_t = ego_enter_time[" << ego.first_intersection.ego_time
-       << "]+coll_t_within_overlap[" << collision_time_within_overlap << "]";
+       << "]";
     c.explanation = ss.str();
+    return;  // keep the ego enter time set above; the code below would divide by zero -> NaN
   }
+
+  const auto ego_vel = overlap_length / ego_overlap_duration;
+  const auto obj_vel = overlap_length / object_overlap_duration;
+  const auto lon_buffer = std::min(overlap_length, 4.0);
+  const auto collision_time_within_overlap = (overlap_length - lon_buffer) / (ego_vel + obj_vel);
+  // TODO(Maxime): we need to correctly account for the agents' longitudinal offsets
+  c.ego_collision_time += collision_time_within_overlap;
+  std::stringstream ss;
+  ss << std::setprecision(2) << "coll_t = ego_enter_time[" << ego.first_intersection.ego_time
+     << "]+coll_t_within_overlap[" << collision_time_within_overlap << "]";
+  c.explanation = ss.str();
 }
 
 Collision calculate_collision(
@@ -404,12 +409,12 @@ Collision calculate_collision(
   return c;
 }
 
-std::vector<Collision> calculate_interval_collisions(
-  std::vector<TimeOverlapIntervalPair> intervals, const Parameters & params)
+std::vector<TimeOverlapIntervalPair> combine_time_overlap_intervals(
+  std::vector<TimeOverlapIntervalPair> intervals, const double collision_time_overlap_tolerance)
 {
-  std::vector<Collision> collisions;
+  std::vector<TimeOverlapIntervalPair> combined_intervals;
   if (intervals.empty()) {
-    return collisions;
+    return combined_intervals;
   }
   std::sort(
     intervals.begin(), intervals.end(),
@@ -419,16 +424,27 @@ std::vector<Collision> calculate_interval_collisions(
   TimeOverlapInterval object_combined = intervals.front().object;
   TimeOverlapInterval ego_combined = intervals.front().ego;
   for (const auto & interval : intervals) {
-    if (interval.object.overlaps(object_combined, params.collision_time_overlap_tolerance)) {
+    if (interval.object.overlaps(object_combined, collision_time_overlap_tolerance)) {
       object_combined.expand(interval.object);
       ego_combined.expand(interval.ego);
     } else {
-      collisions.push_back(calculate_collision(ego_combined, object_combined, params));
+      combined_intervals.emplace_back(ego_combined, object_combined);
       object_combined = interval.object;
       ego_combined = interval.ego;
     }
   }
-  collisions.push_back(calculate_collision(ego_combined, object_combined, params));
+  combined_intervals.emplace_back(ego_combined, object_combined);
+  return combined_intervals;
+}
+
+std::vector<Collision> calculate_interval_collisions(
+  const std::vector<TimeOverlapIntervalPair> & intervals, const Parameters & params)
+{
+  std::vector<Collision> collisions;
+  collisions.reserve(intervals.size());
+  for (const auto & interval : intervals) {
+    collisions.push_back(calculate_collision(interval.ego, interval.object, params));
+  }
   return collisions;
 }
 
@@ -454,15 +470,13 @@ std::vector<TimeOverlapIntervalPair> filter_time_overlap_intervals(
   for (const auto & interval : intervals) {
     const auto is_before_min_arc_length =
       interval.ego.first_intersection.arc_length <= min_arc_length;
-    const universe_utils::MultiPoint2d interval_intersections = {
-      interval.ego.first_intersection.intersection, interval.ego.last_intersection.intersection};
     const auto can_be_ignored =
       interval.ego.first_intersection.ego_time >= params.start_ignore_collisions_time &&
       interval.ego.first_intersection.arc_length >= params.start_ignore_collisions_distance;
     const auto ignored =
       can_be_ignored &&
       !filtering_data.ignore_collisions_rtree.is_geometry_disjoint_from_rtree_polygons(
-        interval_intersections, filtering_data.ignore_collisions_polygons);
+        interval.ego.first_intersection.intersection, filtering_data.ignore_collisions_polygons);
     if (!is_before_min_arc_length && !ignored) {
       filtered_overlap_intervals.push_back(interval);
     }
@@ -476,12 +490,14 @@ void calculate_object_collisions(
   const Parameters & params)
 {
   for (const auto & predicted_path_footprint : object.predicted_path_footprints) {
-    // combining overlap intervals over all corner footprints gives bad results
-    // the current way to calculate collisions independently for each corner footprint is best
+    // combining overlap intervals over all predicted paths gives bad results
+    // the current way to calculate collisions independently for each predicted path is best
     const auto time_overlap_intervals =
       calculate_ego_and_object_time_overlap_intervals(ego_footprint, predicted_path_footprint);
+    const auto combined_time_overlap_intervals = combine_time_overlap_intervals(
+      time_overlap_intervals, params.collision_time_overlap_tolerance);
     const auto filtered_time_overlap_intervals = filter_time_overlap_intervals(
-      time_overlap_intervals, filtering_data[object.label], min_arc_length,
+      combined_time_overlap_intervals, filtering_data[object.label], min_arc_length,
       params.object_parameters_per_label[object.label]);
     const auto collisions = calculate_interval_collisions(filtered_time_overlap_intervals, params);
     for (const auto & c : collisions) {

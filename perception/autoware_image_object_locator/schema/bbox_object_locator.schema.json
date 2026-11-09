@@ -17,41 +17,51 @@
             "UNKNOWN": {
               "type": "boolean",
               "description": "If true, objects with the 'UNKNOWN' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "CAR": {
               "type": "boolean",
               "description": "If true, objects with the 'CAR' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "TRUCK": {
               "type": "boolean",
               "description": "If true, objects with the 'TRUCK' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "BUS": {
               "type": "boolean",
               "description": "If true, objects with the 'BUS' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "TRAILER": {
               "type": "boolean",
               "description": "If true, objects with the 'TRAILER' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "MOTORCYCLE": {
               "type": "boolean",
               "description": "If true, objects with the 'MOTORCYCLE' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "BICYCLE": {
               "type": "boolean",
               "description": "If true, objects with the 'BICYCLE' label will be ignored during processing.",
-              "default": true
+              "default": false
             },
             "PEDESTRIAN": {
               "type": "boolean",
               "description": "If true, objects with the 'PEDESTRIAN' label will be ignored during processing.",
+              "default": true
+            },
+            "ANIMAL": {
+              "type": "boolean",
+              "description": "If true, objects with the 'ANIMAL' label will be ignored during processing.",
+              "default": false
+            },
+            "HAZARD": {
+              "type": "boolean",
+              "description": "If true, objects with the 'HAZARD' label will be ignored during processing.",
               "default": false
             }
           }
@@ -62,6 +72,42 @@
           "default": 0.8,
           "minimum": 0.0,
           "maximum": 1.0
+        },
+        "roi_truncation_validation": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "array",
+              "items": {
+                "type": "boolean"
+              },
+              "description": "Flags to enable validation for each ROI. Must have the same number as the input ROIs.",
+              "default": [false, false, false, false, false, false, false, false, false, false]
+            },
+            "remove_truncated": {
+              "type": "array",
+              "items": {
+                "type": "boolean",
+                "default": false
+              },
+              "description": "If this is true, the object will be removed when its ROI is evaluated as truncated. Must have the same number as the input ROIs.",
+              "default": [false, false, false, false, false, false, false, false, false, false]
+            },
+            "image_border_truncation_horizontal_margin_ratio": {
+              "type": "number",
+              "description": "Margin ratio used to detect whether the ROI is truncated based on the image width.",
+              "default": 0.0,
+              "minimum": 0.0,
+              "maximum": 0.5
+            },
+            "image_border_truncation_vertical_margin_ratio": {
+              "type": "number",
+              "description": "Margin ratio used to detect whether the ROI is truncated based on the image height.",
+              "default": 0.0,
+              "minimum": 0.0,
+              "maximum": 0.5
+            }
+          }
         },
         "detection_max_range": {
           "type": "number",
@@ -87,7 +133,7 @@
             "width_max": {
               "type": "number",
               "description": "If the estimated width is larger than this value, it will be clamped to this value [m].",
-              "width_max": 0.8,
+              "default": 0.8,
               "minimum": 0.3
             }
           }

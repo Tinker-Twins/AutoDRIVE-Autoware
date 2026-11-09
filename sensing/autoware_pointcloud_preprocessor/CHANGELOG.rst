@@ -2,6 +2,609 @@
 Changelog for package autoware_pointcloud_preprocessor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to crop_box_filter (`#13384 <https://github.com/autowarefoundation/autoware_universe/issues/13384>`_)
+  * feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to crop_box_filter
+  Derive CropBoxFilterComponent from AgnocastFilter, the
+  FilterBase<autoware::agnocast_wrapper::Node> instantiation, and register it
+  through autoware_agnocast_wrapper_register_node on an agnocast-only
+  callback-isolated executor. crop_box_filter_node.launch.xml resolves
+  LD_PRELOAD through agnocast_env.launch.xml.
+  DiagnosticsBase::add_to_interface() takes an autoware_utils::DiagnosticsInterface,
+  an rclcpp-only type, and a virtual method cannot be a template. The diagnostic
+  classes are therefore templatized on the node type, with
+  `using X = BasicX<rclcpp::Node>` leaving every filter still on rclcpp unchanged.
+  * refactor(autoware_pointcloud_preprocessor): rename the Basic diagnostics templates to Generic
+  ---------
+* feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to polar_voxel_outlier_filter (`#13383 <https://github.com/autowarefoundation/autoware_universe/issues/13383>`_)
+  * feat(autoware_pointcloud_preprocessor): templatize Filter into FilterBase<NodeT>
+  Turn `Filter` into `FilterBase<NodeT>` so filter nodes can be moved onto
+  `autoware::agnocast_wrapper::Node` one at a time. `Filter` stays as a class
+  deriving from `FilterBase<rclcpp::Node>`, so every node that has not been
+  migrated keeps compiling unchanged.
+  * feat(autoware_pointcloud_preprocessor): let FilterBase run on an agnocast-only executor
+  * feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to polar_voxel_outlier_filter
+  * fix(autoware_pointcloud_preprocessor): use the buffer-only TransformListener in FilterBase
+  * refactor(autoware_pointcloud_preprocessor): keep ManagedTransformBuffer in FilterBase
+  ---------
+* feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to voxel_grid_downsample_filter (`#13072 <https://github.com/autowarefoundation/autoware_universe/issues/13072>`_)
+  * refactor(autoware_pointcloud_preprocessor): templatize Filter into FilterBase<NodeT>
+  * feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to voxel_grid_downsample_filter
+  * style(pre-commit): autofix
+  * feat(autoware_pointcloud_preprocessor): register voxel_grid_downsample_filter through the agnocast wrapper
+  The node now derives from agnocast_wrapper::Node, so under ENABLE_AGNOCAST=1 it needs the
+  generated main that calls agnocast::init(). Loaded into a component container instead, the
+  AgnocastOnly executor aborts the whole container because the agnocast signal handler is not
+  installed in that process. The macro falls back to rclcpp_components_register_node at
+  ENABLE_AGNOCAST=0, so the non-agnocast build is unchanged.
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* test(cuda_pointcloud_preprocessor): cover capacity bounds behavior (`#13137 <https://github.com/autowarefoundation/autoware_universe/issues/13137>`_)
+  * perf(cuda_pointcloud_preprocessor): avoid runtime thrust allocations
+  Thrust's algorithm calls allocate temporary device memory on every frame.
+  Replace them with explicit kernels and CUB calls running on storage that is
+  allocated once at startup:
+  - thrust_stream::fill / fill_n become a fill kernel launched on the stream
+  - thrust::inclusive_scan becomes cub::DeviceScan::InclusiveSum
+  - thrust_stream::count becomes cub::DeviceReduce::Sum over a transform
+  iterator, accumulating the three diagnostic counters into one device
+  buffer that is copied back in a single transfer
+  The CUB calls share a single scratch workspace, sized at startup to the
+  largest requirement among the sort, the scan and the reductions. The twist
+  struct counts become locals, since they are only used within process().
+  The counting iterator is thrust::transform_iterator rather than
+  cub::TransformInputIterator, since CCCL 3.0 (CUDA 13, used on jazzy) removed
+  the latter along with its header.
+  * refactor(cuda_pointcloud_preprocessor): name the processing stat indices
+  Hoist the device_processing_stats\_ layout into class-scope constants so that
+  the buffer sizing in initializeBuffers() and the readback in process() share
+  one definition instead of repeating a bare 3.
+  Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  * refactor(cuda_pointcloud_preprocessor): clarify queue update flow
+  The twist and IMU queue bookkeeping was spread over the insertion callbacks
+  and a pair of bounding helpers, so capacity was enforced after insertion and
+  the pruning rules were duplicated per queue. Move the bookkeeping into
+  detail:: helpers in a new queue_bounds.hpp and give each queue one update
+  path:
+  - prepare_queue_update() prunes queue entries older than the current
+  pointcloud, drops and counts incoming messages beyond the free capacity,
+  and sorts the remainder, so capacity is enforced before insertion
+  - twistCallback()/imuCallback() become insertTwistMessage()/
+  insertImuMessage(), which now only insert in stamp order
+  - boundTwistQueue()/boundImuQueue() are gone, since nothing is inserted
+  beyond capacity any more
+  Backward time jump handling moves to detail::is_backward_time_jump() and now
+  tolerates jumps of up to one second: the queue is cleared only when its
+  oldest entry is more than one second ahead of the incoming stamp, rather than
+  on any backward step. The old per-entry pop for queues spanning more than a
+  second is dropped, since prepare_queue_update() already prunes everything
+  older than the current pointcloud.
+  * refactor(cuda_pointcloud_preprocessor): address queue_bounds review comments
+  - Convert builtin_interfaces/Time to nanoseconds from its own fields, which
+  drops the rclcpp dependency from queue_bounds.hpp entirely. A negative
+  `sec` throws rather than wrapping, which is what rclcpp::Time did too
+  - Document and assert that prune_old_queue_entries() takes a stamp-sorted
+  queue and leaves it sorted
+  - Document what prepare_queue_update() does and the state it leaves its two
+  containers in
+  Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  * test(cuda_pointcloud_preprocessor): cover capacity bounds behavior
+  Add a gtest suite for the behavior introduced by the preceding commits in
+  this stack:
+  - CudaPointcloudPreprocessor accepts positive capacities and rejects
+  non-positive ones
+  - points exactly at the ring and points-per-ring capacities are processed
+  without reporting an overflow, and exceeding either reports one
+  - input clouds longer than max_input_point_count are truncated
+  - detail::prepare_queue_update() prunes, sorts, bounds and counts drops for
+  both the twist and IMU queues, and rejects an already over-capacity queue
+  - detail::is_backward_time_jump() honors the one second threshold
+  The cases that construct a CudaPointcloudPreprocessor allocate device memory,
+  so they use autoware::cuda_utils::CudaTest and self-skip where no CUDA device
+  is present; CI containers run without one. The capacity validation and queue
+  bound cases are pure host code and always run.
+  * fix(cuda_pointcloud_preprocessor): link the test dependencies properly
+  `LINKER:--no-as-needed` on the gtest target was papering over two libraries
+  that never declared the dependencies they use:
+  - `cuda_pointcloud_preprocessor_lib` calls into cuda_blackboard but did not
+  link it
+  - `concatenate_data` calls the memory utilities that live in
+  `pointcloud_preprocessor_filter_base` but did not link it
+  Both now link what they use, so `libconcatenate_data.so` and
+  `libcuda_pointcloud_preprocessor_lib.so` carry the DT_NEEDED entries they were
+  missing. The test target only has to name `cuda_pointcloud_preprocessor_lib`,
+  and the linker resolves the rest on its own with `--as-needed` left at its
+  default.
+  Also split the ring capacity boundary case into one case per capacity that
+  `ring_overflow` reports, and pass the ring of every test point explicitly, so
+  which of the two limits each case exercises is visible at the call site.
+  Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  * chore: empty commit to nudge the pull request diff
+  * refactor(cuda_pointcloud_preprocessor): report ring organization overflow as flags
+  `organizeKernel` recorded the maximum *offending* ring index and ring offset
+  via `atomicMax`, but the magnitudes never left `process()`: the only sink is
+  the `bool ProcessingStats::ring_overflow`, so both were effectively flags
+  whose names promised observed maxima. That mismatch made the `>=` comparisons
+  against the capacities read like off-by-one errors.
+  Raise the two outputs as flags and name them accordingly. The reported
+  `ring_overflow` is unchanged for every input.
+  Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  ---------
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+  Co-authored-by: Manato Hirabayashi <3022416+manato@users.noreply.github.com>
+* feat(`autoware_pointcloud_preprocessor`): add characterization test, as safety guard for refactoring (`#13379 <https://github.com/autowarefoundation/autoware_universe/issues/13379>`_)
+  * add: characterization test, as safety guard for refactoring
+  Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+  * fix: re-write characterization tests with C++
+  Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+  * style(pre-commit): autofix
+  * fix: drop `namespace\_` for test code readability
+  * fix: wordy comments
+  * fix: initialize parameters based on default set, not via function(s)
+  * Apply the following review:
+  - https://github.com/autowarefoundation/autoware_universe/pull/13379#discussion_r4033333843
+  * fix: with `pre-commit`
+  * style(pre-commit): autofix
+  * fix: add multi-twist test cases
+  * Apply the following review proposal:
+  - https://github.com/autowarefoundation/autoware_universe/pull/13379#discussion_r4033603787
+  * style(pre-commit): autofix
+  * add: tests for some non-golden paths
+  * Apply the following review comment:
+  - https://github.com/autowarefoundation/autoware_universe/pull/13379#discussion_r4033603869
+  Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+  * fix: do not assert in helper function
+  * Apply the following review comment:
+  - https://github.com/autowarefoundation/autoware_universe/pull/13379/changes/BASE..ba2f6ccd4f3a0a9a95826861c1e135de91ac97b8#r4033603961
+  * cosmetic: add TODO comment, applying the following review comment:
+  * https://github.com/autowarefoundation/autoware_universe/pull/13379#discussion_r4033604161
+  ---------
+  Co-authored-by: Claude Opus 5 <noreply@anthropic.com>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* fix(design): align the sensing node designs with the packages they describe (`#13337 <https://github.com/autowarefoundation/autoware_universe/issues/13337>`_)
+  CalibrationStatusClassifier declares a preview_image publisher on a hardcoded
+  per-camera topic that the node no longer creates, and names it as the outcome
+  of the classify process.
+  The point cloud concatenation component is built as concatenate_pointclouds_node.
+* feat(autoware_pointcloud_preprocessor): apply agnocast_wrapper::Node to random_downsample_filter (`#13386 <https://github.com/autowarefoundation/autoware_universe/issues/13386>`_)
+  Add AgnocastFilter, the FilterBase<autoware::agnocast_wrapper::Node>
+  instantiation, and derive RandomDownsampleFilterComponent from it. Register it
+  through autoware_agnocast_wrapper_register_node and resolve LD_PRELOAD in its
+  launch file through agnocast_env.launch.xml.
+  FilterBase keeps ManagedTransformBuffer for tf in both instantiations, which
+  managed_transform_buffer`#29 <https://github.com/autowarefoundation/autoware_universe/issues/29>`_ makes usable without an rclcpp context.
+* feat(autoware_pointcloud_preprocessor): templatize Filter into FilterBase<NodeT> (`#13331 <https://github.com/autowarefoundation/autoware_universe/issues/13331>`_)
+  Turn `Filter` into `FilterBase<NodeT>` so filter nodes can be moved onto
+  `autoware::agnocast_wrapper::Node` one at a time. `Filter` stays as a class
+  deriving from `FilterBase<rclcpp::Node>`, so every node that has not been
+  migrated keeps compiling unchanged.
+* fix: disable test when agnocast in `blockage_diag` and `polar_voxel_outlier_filter` (`#12484 <https://github.com/autowarefoundation/autoware_universe/issues/12484>`_)
+  * disable test when agnocast in blockage_diag and polar_voxel_outlier_filter
+  * fix(autoware_pointcloud_preprocessor): keep polar_voxel_noise_filter_node test enabled with agnocast
+  * refactor(autoware_pointcloud_preprocessor): minimize the diff of the agnocast test guard
+  ---------
+* refactor(sensing): move node design files into each package (`#13105 <https://github.com/autowarefoundation/autoware_universe/issues/13105>`_)
+* fix(autoware_pointcloud_preprocessor): fix azimuth_diff 1deg threshold math (`#13147 <https://github.com/autowarefoundation/autoware_universe/issues/13147>`_)
+  Fixes `#13146 <https://github.com/autowarefoundation/autoware_universe/issues/13146>`_.
+  `azimuth_diff` is in radians, and a `1deg` threshold was being converted incorrectly, leading to a `3283deg` threshold instead.
+* chore(pre-commit): update clang-format to v22.1.5 (`#13126 <https://github.com/autowarefoundation/autoware_universe/issues/13126>`_)
+  * chore(pre-commit): update clang-format to v22.1.5
+  * style(pre-commit): autofix
+  ---------
+* fix(pre-commit): update pre-commit-hooks-ros to v0.10.3 and adapt include guards (`#13083 <https://github.com/autowarefoundation/autoware_universe/issues/13083>`_)
+  * chore: sync files
+  * fix(pre-commit): adapt include guards to pre-commit-hooks-ros v0.10.3
+  ros-include-guard v0.10.3 only recognises an include guard when #endif is the
+  last non-empty line of the file, so that feature test macros are no longer
+  mistaken for guards. 29 headers failed that check.
+  25 headers wrap the guard in "// clang-format off" / "// clang-format on"
+  because the #endif comment plus its // NOLINT exceeds the 100 column limit.
+  Drop only the trailing "on" marker; the "off" marker then runs to end of file
+  and still protects the line from being wrapped.
+  3 CUDA headers ended with "/* *INDENT-ON* */". Move it above the #endif so it
+  stays paired with the "/* *INDENT-OFF* */" near the top of the file.
+  autoware_behavior_path_planner/test/input.hpp closed its guard immediately after
+  opening it, leaving the entire body unguarded. Move the #endif to the end.
+  Also hold clang-format at v21.1.8. clang-format 22 migrates
+  "AlignAfterOpenBracket: AlwaysBreak" to "BreakAfterOpenBracketIf: true", which
+  forces a break after every "if (" whose condition does not fit on one line and
+  reformats 88 files.
+  ---------
+  Co-authored-by: github-actions <github-actions@github.com>
+  Co-authored-by: Mete Fatih Cırıt <mfc@autoware.org>
+* refactor(autoware_pointcloud_preprocessor): extract Filter transform/publish helpers (`#13073 <https://github.com/autowarefoundation/autoware_universe/issues/13073>`_)
+  * refactor(autoware_pointcloud_preprocessor): extract Filter transform helpers
+  * refactor(autoware_pointcloud_preprocessor): dedup exact/approximate sync setup in Filter::subscribe
+  ---------
+* refactor(autoware_pointcloud_preprocessor): extract matching policy and rename collector matcher (`#12872 <https://github.com/autowarefoundation/autoware_universe/issues/12872>`_)
+  * refactor(pointcloud_preprocessor): extract matching policy and rename collector matcher
+  Extract the pure cloud-to-collector matching logic (naive / advanced) into
+  a ROS-runtime-free MatchingPolicy operating on plain structs
+  (IncomingCloudInfo, CandidateCollectorState, CollectorReference).
+  Rename CollectorMatchingStrategy -> CollectorMatcher; the matcher classes
+  become thin wrappers that adapt the ROS-side collectors to the policy and
+  hold the node/logging dependency. Rename MatchingParams -> IncomingCloudInfo
+  at the node call sites. The CUDA package's matcher is renamed in lockstep
+  (it shares the same header).
+  No behavioral change.
+  * chore: fix variable naming
+  ---------
+* feat: visibility method now uses geometric entropy and anisotropy (`#12822 <https://github.com/autowarefoundation/autoware_universe/issues/12822>`_)
+  * new: visbility method now uses geometric entropy anisotropy
+  * new: visibility detection now uses avg intensity and includes primary return
+  * chroe adressing comments from PR
+  * chroe: fix the failing test because new min points sparse rule
+  ---------
+  Co-authored-by: Yoshi Ri <yoshiyoshidetteiu@gmail.com>
+* Contributors: Junya Sasaki, Koichi Imai, Max Schmeller, Mete Fatih Cırıt, Ryohsuke Mitsudome, SergioReyesSan, Taekjin LEE, Yi-Hsiang Fang (Vivid), awf-autoware-bot[bot]
+
+0.52.0 (2026-06-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* fix(clang-tidy): fix unchecked optional access in pointcloud preprocessor (`#12645 <https://github.com/autowarefoundation/autoware_universe/issues/12645>`_)
+* feat: polar voxel noise filter (`#12496 <https://github.com/autowarefoundation/autoware_universe/issues/12496>`_)
+  * feat: polar voxel noise filter
+  * chore: added missing destructor and mutex
+  * chore: adressing comments about depercated functions
+  * chore: adressing comments about unused items and readme
+  * chore: adressing comments about pointcloud format and prefix
+  * style(pre-commit): autofix
+  * chore: adressing new parameter in bounds checking and suffix renamed variables
+  * style(pre-commit): autofix
+  * chore: adding unit test for the polar voxel filter
+  * style(pre-commit): autofix
+  * chore: added test on cmakelist all points primary return default
+  * style(pre-commit): autofix
+  * chore: handling case when pointcloud without return type information
+  * chore: pointcloud msg format validation only once to avoid redundancy
+  ---------
+  Co-authored-by: Yoshi Ri <yoshiyoshidetteiu@gmail.com>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+  Co-authored-by: Amadeusz Szymko <amadeusz.szymko.2@tier4.jp>
+* fix(clang-tidy): re-enable clang-diagnostic-deprecated-builtins (`#12571 <https://github.com/autowarefoundation/autoware_universe/issues/12571>`_)
+  * fix(clang-tidy): re-enable clang-diagnostic-deprecated-builtins
+  * fix(clang-tidy): remove deprecated builtin workaround
+  ---------
+* fix(autoware_pointcloud_preprocessor): adjust type cast (`#12510 <https://github.com/autowarefoundation/autoware_universe/issues/12510>`_)
+  * fix(autoware_pointcloud_preprocessor): adjust type cast
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* Contributors: Amadeusz Szymko, SergioReyesSan, Vishal Chauhan, github-actions
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* refactor(autoware_pointcloud_preprocessor/launch): use launch substitution instead of get_package_share_directory (`#12395 <https://github.com/mitsudome-r/autoware_universe/issues/12395>`_)
+  refactor: use launch substitution instead of get_package_share_directory
+* feat(blockage_diag): apply agnocast subscription to `blockage_diag` (`#12393 <https://github.com/mitsudome-r/autoware_universe/issues/12393>`_)
+  * apply agnocast subscription to blockage_diag
+  * style(pre-commit): autofix
+  * apply agnocast to polar_voxel_outlier_filter
+  * style(pre-commit): autofix
+  * suppress unknownMacro warning for AGNOCAST macro
+  * fixed cpplint,cppcheck and removed unnecessary comments
+  * delete deprecated comments and restore target_include_directories
+  * suppress cppcheck
+  * suppress cppcheck
+  * suppress cppcheck
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* perf(pointcloud_preprocessor): use emplace/emplace_back to avoid temporary object creation (`#12227 <https://github.com/mitsudome-r/autoware_universe/issues/12227>`_)
+* refactor(autoware_pointcloud_preprocessor): fix debug messages about setting parameters (`#12066 <https://github.com/mitsudome-r/autoware_universe/issues/12066>`_)
+  * refactor(autoware_pointcloud_preprocessor): fix debug messages about setting parameters
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* fix(pointcloud_preprocessor): cancel STALE immediately (`#12198 <https://github.com/mitsudome-r/autoware_universe/issues/12198>`_)
+  Typically, the STALE state in diagnostics represents that the
+  diagnostics have not been updated. In accordance with this, this modification
+  moves the hysteresis state from STALE once a non-stale state is observed.
+* chore(autoware_pointcloud_preprocessor): add `GLOBAL_SECONDS` increment for test so that future pre-commit works (`#12074 <https://github.com/mitsudome-r/autoware_universe/issues/12074>`_)
+  add GLOBAL_SECONDS increment
+* docs(sensing): fix mkdocs macro rendering and links in sensing pages (`#12111 <https://github.com/mitsudome-r/autoware_universe/issues/12111>`_)
+  docs(sensing): fix mkdocs macro paths, links, and schema fields
+* Contributors: Koichi Imai, Manato Hirabayashi, Max Schmeller, Maxim Smolskiy, Taeseung Sohn, github-actions, nishikawa-masaki
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* test(blockage_diag): add unit tests to classes for blockage and dust detection (`#12029 <https://github.com/autowarefoundation/autoware_universe/issues/12029>`_)
+  * test(blockage_diag): add unit tests for blockage detection functionality
+  * test(blockage_diag): add unit tests for dust detection functionality
+  * test(blockage_diag): add unit tests for multi-frame detection aggregator
+  * test(blockage_diag): reduce integration tests and simplify pointcloud creation
+  * test(blockage_diag): optimize parameters and remove unnecessary threading in integration tests
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+* feat!: remove ROS 2 Galactic codes (`#11905 <https://github.com/autowarefoundation/autoware_universe/issues/11905>`_)
+* refactor(blockage_diag_node): separate dust detection and multi frame aggregator from blockage diag (`#12024 <https://github.com/autowarefoundation/autoware_universe/issues/12024>`_)
+  * refactor(blockage_diag): separate dust detection logic into its own files
+  * refactor(blockage_diag): separate multi-frame detection aggregator into its own files
+  * refactor(blockage_diag_node): remove unused includes to clean up code
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+* refactor(blockage_diag_node): extract blockage detection logic from blockage diag node (`#12012 <https://github.com/autowarefoundation/autoware_universe/issues/12012>`_)
+  * refactor(blockage_diag): separate dust detection diagnostic logic into evaluate_dust_detection function
+  * refactor(blockage_diag): extract update_diagnostics_status function for cleaner code
+  * refactor(blockage_diag): separate dust detection logic into DustDetector class
+  * refactor(blockage_diag): unified segment_into_ground_and_sky function
+  * style(pre-commit): autofix
+  * refactor(blockage_diag): add missing include directives for string and utility for cpp-lint check
+  * refactor(blockage_diag): extract dust detection logic into BlockageDetector class
+  * refactor(blockage_diag): remove unused member variables
+  * refactor(blockage_diag): reorder class definitions for better readability
+  * refactor(blockage_diag): remove unused functions definitions from header
+  * refactor(blockage_diag): simplify no return mask creation by removing quantization step
+  * refactor(blockage_diag): update diagnostics to return structured results for blockage and dust detection
+  * refactor(blockage_diag): update dust debug info method to use DustDetectionResult
+  * refactor(blockage_diag): update publish_blockage_debug_info to include blockage detection result
+  * refactor(blockage_diag): update debug info methods to use structured parameters
+  * refactor(blockage_diag): extract blockage detection logic into separate files
+  * refactor(blockage_diag): unify mask functions
+  * refactor(blockage_diag): apply clang
+  * refactor(blockage_diag): restore quantize_8u function to reduce diff in PR
+  * refactor(blockage_diag): reorder implementation to reduce diff
+  * fix(blockage_diag): restore lidar_depth_map publish
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* fix(polar_voxel_outlier_filter): delete force_update() (`#12006 <https://github.com/autowarefoundation/autoware_universe/issues/12006>`_)
+* refactor(blockage_diag_node): extract dust detection logic from blockage diag node (`#11997 <https://github.com/autowarefoundation/autoware_universe/issues/11997>`_)
+  * refactor(blockage_diag): separate dust detection diagnostic logic into evaluate_dust_detection function
+  * refactor(blockage_diag): extract update_diagnostics_status function for cleaner code
+  * refactor(blockage_diag): separate dust detection logic into DustDetector class
+  * refactor(blockage_diag): unified segment_into_ground_and_sky function
+  * style(pre-commit): autofix
+  * refactor(blockage_diag): add missing include directives for string and utility for cpp-lint check
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(blockage_diag_node): extract multi frame visualization function and add unit tests (`#11976 <https://github.com/autowarefoundation/autoware_universe/issues/11976>`_)
+  * refactor(blockage_diag): implement MultiFrameDetectionVisualizer for multi-frame mask accumulation
+  * refactor(blockage_diag): update compute_blockage_diagnostics to return single frame blockage mask to align with dust detection
+  * test(blockage_diag_node): add tests for MultiFrameDetectionVisualizer
+  * refactor(blockage_diag): add comments for buffering_frame
+  * style(pre-commit): autofix
+  * refactor(blockage_diag): rename visualizer to aggregator
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(blockage_diag_node): group config and results of blockage and dust detection (`#11965 <https://github.com/autowarefoundation/autoware_universe/issues/11965>`_)
+  * refactor(dust_detection): group config and parameters for dust detection
+  * refactor(blockage_diag_node): group blockage detection parameters and results
+  * refactor(blockage_diag_node): simplify comments for blockage and dust detection parameters
+  * refactor(blockage_diag_node): move blockage frame count and mask buffer to result struct
+  * refactor(blockage_diag_node): rename and restructure blockage result types for clarity
+  * refactor(blockage_diag_node): replace blockage range vector with start and end degrees for clarity
+  * refactor(blockage_diag_node): consolidate ground and sky blockage info updates into a single method
+  * refactor(blockage_diag_node): replace buffering frame parameters with local variables for clarity
+  * refactor(blockage_diag_node): introduce BlockageDetectionVisualizeData struct for multi-frame blockage visualization
+  * refactor(blockage_diag_node): introduce DustDetectionVisualizeData struct
+  * refactor(blockage_diag_node): unify visualization data structures for blockage and dust detection
+  * refactor(blockage_diag_node): organize dust mask image publishing
+  * style(blockage_diag_node): apply formatter
+  * style(pre-commit): autofix
+  * chore: trigger ci
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(blockage_diag_node): extract logic for conversion from pointcloud2 to depth image (`#11947 <https://github.com/autowarefoundation/autoware_universe/issues/11947>`_)
+  * refactor(blockage_diag): get image dimensions from source image
+  * refactor(blockage_diag): extract functions for conversion from pointcloud2 to depth image
+  * refactor(blockage_diag): simplify parameter handling in BlockageDiagComponent
+  * refactor(blockage_diag): rename angle range parameters to clarify
+  * refactor(blockage_diag): update PointCloud2ToDepthImage to use structured configuration
+  * refactor(blockage_diag): add unit tests for PointCloud2ToDepthImage conversion
+  * refactor(blockage_diag): refactor unit tests for conversion from pointcloud2 to depth image
+  * refactor(blockage_diag): apply formatter
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(blockage diag_node): decouple blockage and dust detection (`#11907 <https://github.com/autowarefoundation/autoware_universe/issues/11907>`_)
+  * refactor(blockage_diag): decouple dust diagnostics and debug info publishing
+  * refactor(blockage_diag): decouple blockage and dust diagnostics
+  * refactor(blockage_diag): rename detect_blockage to update_diagnostics for clarity
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* refactor(blockage_diag): extract PointCloud2 validation logic for blockage diag (`#11866 <https://github.com/autowarefoundation/autoware_universe/issues/11866>`_)
+  * refactor(blockage_diag): extract validation logic and add tests for PointCloud2 fields
+  * refactor(blockage_diag): replace validate_pointcloud_fields function
+  * refactor(blockage_diag): update validation function description
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+* fix(point_cloud_preprocessor): use uint64_t to avoid size_t variance (`#11861 <https://github.com/autowarefoundation/autoware_universe/issues/11861>`_)
+* fix(autoware_pointcloud_preprocessor): recalculate row_step and width after concatenation (`#11855 <https://github.com/autowarefoundation/autoware_universe/issues/11855>`_)
+* fix(autoware_pointcloud_preprocessor): inherit is_dense for concatenated pointcloud (`#11857 <https://github.com/autowarefoundation/autoware_universe/issues/11857>`_)
+* fix(crop_box_filter): make `output.is_dense=true` (`#11856 <https://github.com/autowarefoundation/autoware_universe/issues/11856>`_)
+* feat: localization related packages support jazzy (`#11419 <https://github.com/autowarefoundation/autoware_universe/issues/11419>`_)
+* feat(pointcloud_preprocessor): improve cloud validation (`#11853 <https://github.com/autowarefoundation/autoware_universe/issues/11853>`_)
+* feat(pointcloud_preprocessor): validate indices (`#11852 <https://github.com/autowarefoundation/autoware_universe/issues/11852>`_)
+* feat(pointcloud_preprocessor): simplify is_valid (`#11851 <https://github.com/autowarefoundation/autoware_universe/issues/11851>`_)
+* feat(blockage_diag_node): remove parameter callback and unused header file (`#11834 <https://github.com/autowarefoundation/autoware_universe/issues/11834>`_)
+  * feat(blockage_diag_node): remove parameter callback from BlockageDiagComponent
+  * refactor(blockage_diag_node): remove unused filter include
+  * refactor(blockage_diag_node): remove unused include for point types
+  * refactor(blockage_diag_node): remove unused includes for highgui and diagnostic_array
+  * feat(blockage_diag_node): disable parameter services in BlockageDiagComponent
+  * refactor(blockage_diag_node): streamline diag updater and debug publisher setup in BlockageDiagComponent
+  * refactor(blockage_diag_node): remove mutex from BlockageDiagComponent
+  * chore: trigger ci
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+* Contributors: Hiroki OTA, Mete Fatih Cırıt, Ryohsuke Mitsudome, Takahisa Ishikawa, 心刚
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* docs: fix broken links (`#11815 <https://github.com/autowarefoundation/autoware_universe/issues/11815>`_)
+* feat(autoware_lanelet2_utils): replace from/toBinMsg (Sensing, Visualization and Perception Component) (`#11785 <https://github.com/autowarefoundation/autoware_universe/issues/11785>`_)
+  * perception component toBinMsg replacement
+  * visualization component fromBinMsg replacement
+  * sensing component fromBinMsg replacement
+  * perception component fromBinMsg replacement
+  ---------
+* feat(blockage_diag_node): use PointCloud2 message directly in BlockageDiag node (`#11792 <https://github.com/autowarefoundation/autoware_universe/issues/11792>`_)
+  * feat(blockage_diag_node): refactor depth image processing to use sensor_msgs::msg::PointCloud2
+  * style(pre-commit): autofix
+  * feat(blockage_diag_node): add validation for required fields in PointCloud2 messages
+  * feat(blockage_diag_node): refactor validation tests and remove unused helper function
+  * feat(blockage_diag_node): improve error handling for missing PointCloud2 fields
+  * refactor(blockage_diag_node): enhance PointCloud2 test helpers for improved field validation
+  * style(pre-commit): autofix
+  * refactor(blockage_diag_node): reduce cyclomatic complication of validation
+  * refactor(blockage_diag_node): inline PointCloud2 creation in validation tests
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* feat(blockage_diag_node): delete pointcloud publisher from blockage diag node (`#11779 <https://github.com/autowarefoundation/autoware_universe/issues/11779>`_)
+  * feat(blockage_diag_node): remove pointcloud publisher from blockage diag node
+  * doc(blockage_diag): remove outdated note from documentation
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* test: add integration test to blockage diag node (`#11777 <https://github.com/autowarefoundation/autoware_universe/issues/11777>`_)
+  * test(blockage_diag_node): add test file for blockage_diag_node
+  * test(blockage_diag_node): add integration tests for blockage_diag_node functionality
+  * test(blockage_diag_node): add diagnostics subscription and stale status test
+  * test(blockage_diag_node): simplify blockage_diag status check in DiagnosticsStaleTest
+  * test(blockage_diag_node): remove redundant basic and multiple pointcloud integration tests
+  * test(blockage_diag_node): add diagnostics WARN test for empty input scenario
+  * test(blockage_diag_node): add Diagnostics OK test for dense pointcloud scenario
+  * test(blockage_diag_node): add Diagnostics ERROR test for significant blockage scenario
+  * test(blockage_diag_node): enhance diagnostic tests with new pointcloud creation methods
+  * test(blockage_diag_node): update parameters for blockage diagnostics and remove unused output handling
+  * test(blockage_diag_node): create zero length pointcloud for diagnostics WARN test
+  * test(blockage_diag_node): refactor pointcloud creation methods to remove timestamp parameter
+  * test(blockage_diag_node): remove unused frame_id and is_dense parameters from pointcloud creation methods
+  * test(blockage_diag_node): refactor pointcloud creation methods to use sensor_msgs instead of pcl
+  * test(blockage_diag_node): refactor pointcloud creation methods to remove unused parameters and rename dense pointcloud method
+  * style(pre-commit): autofix
+  * test(blockage_diag_node): refactor pointcloud creation methods to use coverage ratio
+  * style(test_blockage_diag_node): include string header for improved functionality
+  ---------
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* fix: prevent possible dangling pointer from .str().c_str() pattern (`#11609 <https://github.com/autowarefoundation/autoware_universe/issues/11609>`_)
+  * Fix dangling pointer caused by the .str().c_str() pattern.
+  std::stringstream::str() returns a temporary std::string,
+  and taking its c_str() leads to a dangling pointer when the temporary is destroyed.
+  This patch replaces such usage with a const reference of std::string variable to ensure pointer validity.
+  * Revert the changes made to the functions. They should only be applied to the macros.
+  ---------
+  Co-authored-by: Shumpei Wakabayashi <42209144+shmpwk@users.noreply.github.com>
+  Co-authored-by: Junya Sasaki <junya.sasaki@tier4.jp>
+* feat(autoware_pointcloud_preprocessor): empty cloud is valid for cloud info (`#11632 <https://github.com/autowarefoundation/autoware_universe/issues/11632>`_)
+  * feat(autoware_pointcloud_preprocessor): empty cloud is valid for cloud info
+  * fix(autoware_pointcloud_preprocessor): confirmation for already added cloud in sequence
+  ---------
+  Co-authored-by: Yoshi Ri <yoshiyoshidetteiu@gmail.com>
+* fix(pointcloud_preprocessor): correct latency unit in concatenate pointcloud (`#11710 <https://github.com/autowarefoundation/autoware_universe/issues/11710>`_)
+  fix(pointcloud_preprocessor): correct latency unit in concatenate function
+  Co-authored-by: Takahisa.Ishikawa <takahisa.ishikawa@tier4.jp>
+* Contributors: Amadeusz Szymko, Mete Fatih Cırıt, Ryohsuke Mitsudome, Sarun MUKDAPITAK, Takahisa Ishikawa, Takatoshi Kondo
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix: tf2 uses hpp headers in rolling (and is backported) (`#11620 <https://github.com/autowarefoundation/autoware_universe/issues/11620>`_)
+* feat: limit area for visibility estimation (`#11549 <https://github.com/autowarefoundation/autoware_universe/issues/11549>`_)
+  * feat: introduce new thresholds to limit area used for visibility estimation
+  * feat: introduce HysteresisStateMachine to visibility diag
+  * docs: update document and schema
+  * style(pre-commit): autofix
+  * fix: correct typos
+  * fix: add newly introduced parameters to the test as well
+  * docs: replace parameters table by including json
+  * fix(polar_voxel_outlier_filter): use full range (no filter) for `vivisibility_estimation\_(min|max)_(azimuth|elevation)_rad` as default
+  * feat(polar_voxel_outlier): support min\_(azimuth|elevation)_rad > max\_(azimuth|elevation)_rad case
+  * refactor(polar_voxel_outlier): re-group some parameters
+  * refactor(polar_voxel_outlier): move hysteresis_state_machine.hpp under include/autoware/pointcloud_preprocessor/diagnostics
+  * refactor(polar_voxel_outlier): rename variables
+  * style(pre-commit): autofix
+  * fix(polar_voxel_outlier): correct typo
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* feat(autoware_pointcloud_preprocessor): polar voxel filter (`#10996 <https://github.com/autowarefoundation/autoware_universe/issues/10996>`_)
+  * feat(pointcloud_preprocessor): add basic polar voxel filter
+  * feat(pointcloud_preprocessor): add initial dual return logic
+  * feat(pointcloud_preprocessor): refactor and add return type options, documetation
+  * feat(pointcloud_preprocessor): add visibility to polar voxel filter
+  * feat(pointcloud_preprocessor): update documentation
+  * feat(pointcloud_preprocessor): merge readme and documentation files for polar voxel filter
+  * chore(pointcloud_preprocessor): pass pre-commit
+  * refector(polar_voxel_filter): simplify return type classification
+  * refector(polar_voxel_filter): add suffix to parameters with units, update default values
+  * refector(polar_voxel_filter): explicity speficy index integer type
+  * refector(polar_voxel_filter): re-work to be O(n) using hashed unordered map, and reduce allocation overhead with multi-stage pass of a single large vector
+  * refector(polar_voxel_filter): use custom types for cartesian and polar coordinates
+  * refector(polar_voxel_filter): snake case for functions
+  * refector(polar_voxel_filter): std::optional for visibility and filter ratio
+  * Update sensing/autoware_pointcloud_preprocessor/src/outlier_filter/polar_voxel_outlier_filter_node.cpp
+  Co-authored-by: Max Schmeller <6088931+mojomex@users.noreply.github.com>
+  * refector(polar_voxel_filter): remove log spam and unneccesary comments
+  * refector(polar_voxel_filter): rename valid points mask and unnecessary variable
+  * refector(polar_voxel_filter): style and pre-commit fixes
+  * refactor(pointcloud_preprocessor): address code complexity, duplication
+  * feat(pointcloud_preprocessor): make noise pointcloud publishing optional
+  * refactor(pointcloud_preprocessor): simplify by enforcing use of XYZIRC or XYZIRCAEDT
+  * refactor(pointcloud_preprocessor): limit range in visibilty calculation
+  * chore(autoware_pointcloud_preprocessor): code complexity and clang-tidy
+  * feat(polar_voxel_outlier_filter): add visibility estimation parameters, update documentation to match
+  * feat(polar_voxel_outlier_filter): add option to not publish a filtered pointcloud (only estimate visibility), update documentation to match
+  * refactor(polar_voxel_outlier_filter): reduce cyclic complexity, code smells
+  * refactor(polar_voxel_outlier_filter): complex conditionals, code smells
+  * refactor(polar_voxel_outlier_filter): repeated code refactoring
+  * refactor(polar_voxel_outlier_filter): some more complex conditionals
+  * feat(polar_voxel_outlier_filter): add unit tests
+  * refactor(polar_voxel_outlier_filter): code duplication in tests
+  * refactor(polar_voxel_outlier_filter): more code duplication in tests
+  * chore(autoware_pointcloud_preprocessor): re-add tests to CMakeLists after rebase
+  * chore(autoware_pointcloud_preprocessor): prettier for documentation file
+  * refactor(polar_voxel_filter): remove raw pointers
+  * feat(polar_voxel_outlier_filter): add intensity parameter for secondary returns
+  * refactor(polar_voxel_outlier_filter): rename parameter, validation complexity
+  * refactor(polar_voxel_outlier_filter): reduce cyclic complexity in parameter callback validation
+  * chore(polar_voxel_filter): unity parameter map for parameter callback
+  * refactor(polar_voxel_filter): address review feedback - some naming, default parameters, and pointcloud pointer changes
+  * chore(polar_voxel_outlier_filter): remove default params in node construction
+  * fix(polar_voxel_outlier_filter): ensure consistent voxel sizes across a full 2pi range, and enforce in schema
+  * chore(polar_voxel_outlier_filter): tidy unused headers, mutables, clearer function and variable names
+  * chore(polar_voxel_outlier_filter): tidy uneccesary helper functions, duplicate code, parameter defaults
+  * refactor(polar_voxel_outlier_filter): simplify use of iterators
+  * refactor(polar_voxel_outlier_filter): noise pointcloud setup simplification
+  * test(polar_voxel_outlier_filter): re-do unit test to only test the filter interface
+  * test(polar_voxel_outlier_filter): test individual filtered points and visibility
+  * chore(polar_voxel_outlier_filter): pass prettier pre-commit
+  ---------
+  Co-authored-by: Max Schmeller <6088931+mojomex@users.noreply.github.com>
+* fix(fusion node): subscribe from concatenation info (`#11258 <https://github.com/autowarefoundation/autoware_universe/issues/11258>`_)
+  * chore: rename concatenate info to manager for clearity
+  * feat: add reference min max in the concatenated info
+  * chore: replace reading from diagnositc to concatenate info
+  * fix: qos settting
+  * chore: update for cuda pointcloud preprocessor
+  * chore: move info to matching strategy
+  * chore: clean code
+  * feat: move concat info in launcher
+  * chore: fix readme
+  * feat: sub to concat info in launcher
+  * chore: add concat info in irregular launch
+  ---------
+* feat: add pre-commit-lite workflow (`#11240 <https://github.com/autowarefoundation/autoware_universe/issues/11240>`_)
+* Contributors: David Wong, Manato Hirabayashi, Mete Fatih Cırıt, Ryohsuke Mitsudome, Tim Clephas, Yi-Hsiang Fang (Vivid)
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 * refactor(pointcloud_preprocessor): extract downsample logic from pickup_based_voxel_downsample_filter (`#11098 <https://github.com/autowarefoundation/autoware_universe/issues/11098>`_)

@@ -2,6 +2,109 @@
 Changelog for package autoware_remaining_distance_time_calculator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(design): align the planning node designs with the packages they describe (`#13342 <https://github.com/autowarefoundation/autoware_universe/issues/13342>`_)
+  * fix(design): align the planning node designs with the packages they describe
+  HazardLightsSelector registers as HazardLightsSelector, and its second input
+  maps to input/system/hazard_lights_command and carries the MRM command, so the
+  port is named system_hazard_lights_cmd.
+  SurroundObstacleChecker publishes the migrated autoware_internal_planning_msgs
+  velocity limit types, and creates neither stop_reasons nor no_start_reason.
+  RemainingDistanceTimeCalculator takes its velocity limit input through the
+  design graph; global: keeps a port out of it, since link_manager skips any
+  connection whose target is a global input port and the exporter emits no remap.
+  ExternalVelocityLimitSelector's api_limit is the reverse case: it is published
+  only by AD API adaptors outside the design graph, so it keeps global: alongside
+  its remap_target.
+  `#13165 <https://github.com/autowarefoundation/autoware_universe/issues/13165>`_ unified the Modifier and Optimizer nodes into TrajectoryProcessor but
+  left both old designs in place, naming plugins, executables and param files
+  that no longer exist, and put the new design in common/autoware_universe_designs,
+  a bare directory that is not a ROS package. The design moves into
+  autoware_trajectory_processor per the convention set by `#13102 <https://github.com/autowarefoundation/autoware_universe/issues/13102>`_, and its
+  processing_time_detail publisher carries ProcessingTimeTree.
+  * feat(autoware_path_sampler): add the packaged path sampler parameter file
+  The package had no config/ directory and its INSTALL_TO_SHARE was commented
+  out, so the parameter file the node design points at lived only in
+  autoware_launch. The file is copied into the package and installed, and the
+  design declares the three shared param files the launcher also passes, which is
+  where ego_nearest_dist_threshold and ego_nearest_yaw_threshold come from.
+  * feat(design): add the planning factor publishers to the BehaviorPathPlanner node design
+  The node publishes nine planning factor arrays under
+  /planning/planning_factors that the design did not declare, so nothing could
+  connect them to the evaluator.
+  ---------
+* refactor(planning): move node design files into each package (`#13102 <https://github.com/autowarefoundation/autoware_universe/issues/13102>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat: add area support for route planning and fix DCO signoff (`#12572 <https://github.com/autowarefoundation/autoware_universe/issues/12572>`_)
+  * feat: add support for area for route planning
+  * feat(mission_planner): publish lane+area route segments and goal height
+  * fix(manual_lane_change_handler): guard lane-only APIs when route has areas
+  * feat(mission_planner): visualize route area segments as LINE_STRIP in RViz
+  * fix (remaining_distance_calculator): derive lane list from route msg when areas present in the route
+  * fix(mission_planner): drop redundant goal_height init in refine_goal_height
+  Removes cppcheck redundantInitialization warning; goal_height is always
+  set in the area vs lane branches before use.
+  * style(pre-commit): autofix
+  * fix: resolve merge conflicts
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: Ryohsuke Mitsudome <ryohsuke.mitsudome@tier4.jp>
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+* Contributors: emmeyteja, github-actions
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat(autoware_lanelet2_extension): replace remaining lanelet2_extension utilities functions - planning component (`#12083 <https://github.com/mitsudome-r/autoware_universe/issues/12083>`_)
+  * replace getArcCoordinates in planning component
+  * replace getCenterlineWithOffset in planning component
+  * replace getRight/LeftBoundWithOffset in planning component
+  * replace getExpandedLanelet(s) in planning component
+  * replace combineLaneletsShape in planning component
+  * remove log for empty combine_lanelet_opt
+  * bind reference to optional value
+  ---------
+  Co-authored-by: Mamoru Sobue <hilo.soblin@gmail.com>
+* Contributors: Sarun MUKDAPITAK, github-actions
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* refactor(planning): deprecate getClosestLanelet usage (`#12032 <https://github.com/autowarefoundation/autoware_universe/issues/12032>`_)
+* Contributors: Mamoru Sobue, Ryohsuke Mitsudome
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* feat(autoware_lanelet2_utils): replace from/toBinMsg (Planning and Control Component) (`#11784 <https://github.com/autowarefoundation/autoware_universe/issues/11784>`_)
+  * planning component toBinMsg replacement
+  * control component fromBinMsg replacement
+  * planning component fromBinMsg replacement
+  ---------
+* Contributors: Ryohsuke Mitsudome, Sarun MUKDAPITAK
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(autoware_lanelet2_utils): replace ported functions from autoware_lanelet2_extension (`#11593 <https://github.com/autowarefoundation/autoware_universe/issues/11593>`_)
+  Co-authored-by: Mamoru Sobue <hilo.soblin@gmail.com>
+* feat(autoware_remaining_distance_time_calculator): pre-load all the road lanes to speed up processing time (`#11408 <https://github.com/autowarefoundation/autoware_universe/issues/11408>`_)
+  * pre-load all the road lanes to speed up processing time
+  * remove optional and add size checks
+  * remove unnecessary includes
+  ---------
+* Contributors: Ryohsuke Mitsudome, Sarun MUKDAPITAK, danielsanchezaran
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

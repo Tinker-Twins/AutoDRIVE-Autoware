@@ -17,9 +17,10 @@
 
 #include <autoware/behavior_velocity_planner_common/utilization/boost_geometry_helper.hpp>  // for toGeomPoly
 #include <autoware/behavior_velocity_planner_common/utilization/trajectory_utils.hpp>  // for smoothPath
+#include <autoware/lanelet2_utils/conversion.hpp>
+#include <autoware/lanelet2_utils/geometry.hpp>
 #include <autoware/motion_utils/trajectory/trajectory.hpp>
 #include <autoware/object_recognition_utils/predicted_path_utils.hpp>
-#include <autoware_lanelet2_extension/utility/utilities.hpp>
 #include <autoware_utils/geometry/boost_polygon_utils.hpp>  // for toPolygon2d
 #include <autoware_utils/geometry/geometry.hpp>
 #include <magic_enum.hpp>
@@ -30,6 +31,7 @@
 #include <boost/geometry/algorithms/within.hpp>
 
 #include <fmt/format.h>
+#include <lanelet2_core/geometry/Lanelet.h>
 #include <lanelet2_core/geometry/Polygon.h>
 
 #include <algorithm>
@@ -148,13 +150,10 @@ void IntersectionModule::updateObjectInfoManagerArea()
   }
 }
 
-lanelet::Point3d remove_const(const lanelet::ConstPoint3d & point)
-{
-  return lanelet::Point3d{std::const_pointer_cast<lanelet::PointData>(point.constData())};
-}
 static bool check_if_path_is_overtaking_ego(
   const lanelet::ConstLanelet ego_lanelet, const Polygon2d & initial_collision_object_bbox)
 {
+  using autoware::experimental::lanelet2_utils::remove_const;
   lanelet::ConstLineString3d entry{
     lanelet::InvalId, lanelet::Points3d{
                         remove_const(ego_lanelet.leftBound().front()),
@@ -175,9 +174,14 @@ void IntersectionModule::updateObjectInfoManagerCollision(
   }
 
   const double passing_time = time_distance_array.back().first;
-  const auto & concat_lanelets = lanelet::utils::combineLaneletsShape(path_lanelets.all);
-  const auto closest_arc_coords =
-    lanelet::utils::getArcCoordinates({concat_lanelets}, planner_data_->current_odometry->pose);
+  const auto & concat_lanelets_opt =
+    autoware::experimental::lanelet2_utils::combine_lanelets_shape(path_lanelets.all);
+  if (!concat_lanelets_opt.has_value()) {
+    return;
+  }
+  const auto & concat_lanelets = concat_lanelets_opt.value();
+  const auto closest_arc_coords = autoware::experimental::lanelet2_utils::get_arc_coordinates(
+    {concat_lanelets}, planner_data_->current_odometry->pose);
   const auto & ego_lane = path_lanelets.ego_or_entry2exit;
   debug_data_.ego_lane = ego_lane.polygon3d();
   const auto ego_poly = ego_lane.polygon2d().basicPolygon();
@@ -298,12 +302,13 @@ void IntersectionModule::updateObjectInfoManagerCollision(
       const auto object_enter_time = std::get<0>(object_enter_exit_time);
       const auto object_exit_time = std::get<1>(object_enter_exit_time);
 
-      if (const auto initial_passage_index = object_passage_interval.interval_position.first;
-          check_if_path_is_overtaking_ego(
-            ego_lane, autoware_utils::to_polygon2d(
-                        precise_predicted_path.at(
-                          std::min(initial_passage_index + 1, precise_predicted_path.size() - 1)),
-                        predicted_object.shape))) {
+      if (
+        const auto initial_passage_index = object_passage_interval.interval_position.first;
+        check_if_path_is_overtaking_ego(
+          ego_lane, autoware_utils::to_polygon2d(
+                      precise_predicted_path.at(
+                        std::min(initial_passage_index + 1, precise_predicted_path.size() - 1)),
+                      predicted_object.shape))) {
         // NOTE(soblin): this is to ignore a path overtaking ego from behind
         continue;
       }
@@ -334,12 +339,14 @@ void IntersectionModule::updateObjectInfoManagerCollision(
       const double ego_end_arc_length = std::min(
         closest_arc_coords.length + ego_end_itr->second +
           planner_data_->vehicle_info_.max_longitudinal_offset_m,
-        lanelet::utils::getLaneletLength2d(concat_lanelets));
-      const auto trimmed_ego_polygon = lanelet::utils::getPolygonFromArcLength(
-        {concat_lanelets}, ego_start_arc_length, ego_end_arc_length);
-      if (trimmed_ego_polygon.empty()) {
+        lanelet::geometry::length2d(concat_lanelets));
+      const auto trimmed_ego_polygon_opt =
+        autoware::experimental::lanelet2_utils::get_polygon_from_arc_length(
+          {concat_lanelets}, ego_start_arc_length, ego_end_arc_length);
+      if (!trimmed_ego_polygon_opt.has_value()) {
         continue;
       }
+      const auto & trimmed_ego_polygon = trimmed_ego_polygon_opt.value();
       Polygon2d polygon{};
       for (const auto & p : trimmed_ego_polygon) {
         polygon.outer().emplace_back(p.x(), p.y());
@@ -687,15 +694,16 @@ std::optional<size_t> IntersectionModule::checkAngleForTargetLanelets(
 {
   const double detection_area_angle_thr = planner_param_.common.attention_area_angle_threshold;
   const bool consider_wrong_direction_vehicle =
-    planner_param_.common.attention_area_angle_threshold;
+    planner_param_.collision_detection.consider_wrong_direction_vehicle;
   const double dist_margin = planner_param_.common.attention_area_margin;
 
   for (unsigned i = 0; i < target_lanelets.size(); ++i) {
     const auto & ll = target_lanelets.at(i);
-    if (!lanelet::utils::isInLanelet(pose, ll, dist_margin)) {
+    if (!autoware::experimental::lanelet2_utils::is_in_lanelet(pose, ll, dist_margin)) {
       continue;
     }
-    const double ll_angle = lanelet::utils::getLaneletAngle(ll, pose.position);
+    const double ll_angle = autoware::experimental::lanelet2_utils::get_lanelet_angle(
+      ll, autoware::experimental::lanelet2_utils::from_ros(pose.position).basicPoint());
     const double pose_angle = tf2::getYaw(pose.orientation);
     const double angle_diff = autoware_utils::normalize_radian(ll_angle - pose_angle, -M_PI);
     if (consider_wrong_direction_vehicle) {
@@ -760,7 +768,7 @@ IntersectionModule::TimeDistanceArray IntersectionModule::calcIntersectionPassin
   // occlusion_stopline_idx varies depending on the peeking offset parameter
   // ==========================================================================================
   const auto occlusion_stopline_idx = intersection_stoplines.occlusion_peeking_stopline.value();
-  const auto first_attention_stopline_idx = intersection_stoplines.first_attention_stopline.value();
+  const auto first_attention_stopline_idx = intersection_stoplines.first_attention_stopline;
   const auto closest_idx = intersection_stoplines.closest_idx;
   const auto last_intersection_stopline_candidate_idx =
     std::max(occlusion_stopline_idx, first_attention_stopline_idx);

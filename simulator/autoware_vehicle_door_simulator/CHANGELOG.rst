@@ -2,6 +2,39 @@
 Changelog for package autoware_vehicle_door_simulator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(design): align the simulator node designs with the packages they describe (`#13335 <https://github.com/autowarefoundation/autoware_universe/issues/13335>`_)
+  * fix(autoware_vehicle_door_simulator): drop the plugin field from the node design
+  The package builds its node with ament_auto_add_executable and registers no
+  component, so the design has an executable but no plugin.
+  * fix(autoware_dummy_diag_publisher): declare the parameters the launcher passes
+  The required diagnostics come from the system-side parameter files, so the
+  package defaults are empty and the node takes a second parameter file.
+  ---------
+* refactor(simulator): move node design files into each package (`#13096 <https://github.com/autowarefoundation/autoware_universe/issues/13096>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+
+0.50.0 (2026-02-14)
+-------------------
+
+0.49.0 (2025-12-30)
+-------------------
+
+0.48.0 (2025-11-18)
+-------------------
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

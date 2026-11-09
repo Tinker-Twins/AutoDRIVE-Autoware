@@ -1,4 +1,9 @@
 <launch>
+  <!-- E2E Planning support -->
+  <arg name="use_e2e_planning" default="false"/>
+  <arg name="vehicle_model" default="sample_vehicle"/>
+  <arg name="use_sim_time" default="true"/>
+  <arg name="launch_config_pkg" default="autoware_launch" description="Package providing control parameter configs"/>
   <group>
     <arg name="host" default="localhost"/>
     <arg name="port" default="2000"/>
@@ -6,12 +11,86 @@
     <arg name="ego_vehicle_role_name" default="ego_vehicle"/>
     <arg name="vehicle_type" default="vehicle.toyota.prius"/>
     <arg name="spawn_point" default="None" description="location of ego vehicle spawn (default is random), example = [0.2 , 4.1, 0.4, 0., 0., 0.]"/>
-    <arg name="carla_map" default="Town01"/>
+    <arg name="map_path" default="" description="Autoware map directory path (map name will be extracted for CARLA)"/>
     <arg name="sync_mode" default="True"/>
     <arg name="fixed_delta_seconds" default="0.05" description="Time step for CARLA, FPS=1/value"/>
-    <arg name="objects_definition_file" default="$(find-pkg-share autoware_carla_interface)/objects.json"/>
     <arg name="use_traffic_manager" default="False"/>
     <arg name="max_real_delta_seconds" default="0.05"/>
+    <arg
+      name="tick_follower"
+      default="False"
+      description="Follow the frames ticked by an external co-simulation client instead of calling world.tick(). Exactly one client may own the simulation clock"
+    />
+    <arg name="spawn_point_ground_snap" default="False" description="Snap the ego spawn point and RViz initial pose onto CARLA map geometry via ground_projection"/>
+    <arg name="spawn_point_ground_offset_z" default="0.5" description="Z offset added above the projected ground when ground-snapping the spawn point"/>
+    <arg name="initial_pose_ground_offset_z" default="1.0" description="Z offset added above the projected ground when ground-snapping the RViz initial pose"/>
+    <arg name="force_load_world" default="False" description="Always reload the CARLA world with client.load_world() instead of load_world_if_different()"/>
+    <arg name="min_positive_throttle" default="0.0" description="Minimum throttle applied while accelerating from (near) standstill; heavy CARLA vehicles never start on small actuation-map throttle"/>
+    <arg name="min_positive_throttle_speed_threshold" default="0.8" description="Apply min_positive_throttle only below this speed [m/s]; negative = always"/>
+    <arg
+      name="no_rendering_mode"
+      default="False"
+      description="Disable CARLA rendering via world settings for headless/faster simulation. Camera sensors are then not spawned at all: without rendering they can produce no image, and on a server started without a renderer (CarlaUnreal.sh -nullrhi) spawning one crashes the server"
+    />
+    <arg
+      name="max_substep_delta_time"
+      default="0.002"
+      description="Longest physics substep [s] CARLA may take inside one simulation step; 0 or negative leaves CARLA's substepping settings untouched"
+    />
+    <arg
+      name="map_origin_x"
+      default="0.0"
+      description="X offset from the CARLA world origin to the Autoware map frame origin (0.0 = auto-derive from the OpenDRIVE geoReference for georeferenced maps; stays 0.0 for stock CARLA towns)"
+    />
+    <arg
+      name="map_origin_y"
+      default="0.0"
+      description="Y offset from the CARLA world origin to the Autoware map frame origin (0.0 = auto-derive from the OpenDRIVE geoReference for georeferenced maps; stays 0.0 for stock CARLA towns)"
+    />
+    <arg name="publish_ground_truth_objects" default="False" description="Publish every CARLA vehicle except the ego to the perception detection topic, bypassing sensor based detection"/>
+
+    <arg
+      name="carla_map"
+      default=""
+      description="Explicit CARLA map/level name. When non-empty it overrides the name derived from map_path; useful for CARLA levels whose name differs from the Autoware map directory"
+    />
+
+    <let name="carla_map_resolved" value="$(var carla_map)" if="$(eval &quot;'$(var carla_map)'.strip() != ''&quot;)"/>
+    <let
+      name="carla_map_resolved"
+      value="$(eval &quot;__import__('os').path.basename('$(var map_path)'.strip().rstrip('/')) or 'Town01'&quot;)"
+      unless="$(eval &quot;'$(var carla_map)'.strip() != ''&quot;)"
+    />
+
+    <log message="[CARLA Interface] Map Path: '$(var map_path)', carla_map override: '$(var carla_map)' -> Loading CARLA Map: '$(var carla_map_resolved)'"/>
+
+    <!-- Sensor Configuration -->
+    <arg
+      name="use_light_weight_sensor_mapping"
+      default="False"
+      description="Whether to use the light-weight sensor mapping YAML that reduces the number of sensors and their frequencies for performance optimization"
+    />
+    <arg name="sensor_kit_name" default="carla_sensor_kit_description" description="Name of the sensor kit package containing calibration"/>
+    <let name="sensor_mapping_file_default" value="$(find-pkg-share autoware_carla_interface)/config/sensor_mapping_light_weight.yaml" if="$(var use_light_weight_sensor_mapping)"/>
+    <let name="sensor_mapping_file_default" value="$(find-pkg-share autoware_carla_interface)/config/sensor_mapping.yaml" unless="$(var use_light_weight_sensor_mapping)"/>
+    <arg name="sensor_mapping_file" default="$(var sensor_mapping_file_default)" description="Path to sensor mapping YAML"/>
+    <arg name="max_wheel_steer_angle_deg" default="0.0" description="Override the wheel max steer angle [deg] used for steer normalization; 0 uses the physics value"/>
+    <arg name="flatten_steering_curve" default="false" description="Replace the ego vehicle's speed-based steering curve with an identity curve (CARLA 0.10 corrupt-curve workaround)"/>
+    <arg name="wake_sleeping_physics" default="false" description="Nudge the ego physics body awake when launching from standstill (CARLA 0.10 sleeping-body workaround; not needed on 0.9.15)"/>
+    <arg name="traffic_light.publish" default="false" description="Publish CARLA traffic-light states on /perception/traffic_light_recognition/traffic_signals"/>
+    <arg name="traffic_light.force_green" default="false" description="Set every CARLA traffic light to green and freeze it there at startup (for camera-less closed-loop runs)"/>
+    <arg
+      name="traffic_light.map_path"
+      default=""
+      description="Path to the lanelet2 map (.osm); when set, CARLA traffic lights are matched to it by position. Empty uses the OpenDRIVE signal id as the group id"
+    />
+    <arg name="traffic_light.match_distance" default="5.0" description="Max head-to-head distance (m) accepted when matching a CARLA traffic light to a lanelet2 head"/>
+    <arg name="traffic_light.match_ratio" default="0.6" description="Ambiguity threshold: reject a match when nearest &gt; ratio * second-nearest (different signal). Lower is stricter"/>
+    <arg
+      name="traffic_light.id_map"
+      default=""
+      description="Optional override 'opendrive_id:group_id[|group_id...],...' that pins a CARLA signal id to one or more Autoware group ids, taking precedence over position matching"
+    />
 
     <!-- CARLA Interface -->
     <node pkg="autoware_carla_interface" exec="autoware_carla_interface" name="autoware_carla_interface" output="screen">
@@ -20,34 +99,208 @@
       <param name="timeout" value="$(var timeout)"/>
       <param name="sync_mode" value="$(var sync_mode)"/>
       <param name="fixed_delta_seconds" value="$(var fixed_delta_seconds)"/>
-      <param name="carla_map" value="$(var carla_map)"/>
+      <param name="carla_map" value="$(var carla_map_resolved)"/>
       <param name="ego_vehicle_role_name" value="$(var ego_vehicle_role_name)"/>
       <param name="spawn_point" value="$(var spawn_point)"/>
       <param name="vehicle_type" value="$(var vehicle_type)"/>
-      <param name="objects_definition_file" value="$(var objects_definition_file)"/>
       <param name="use_traffic_manager" value="$(var use_traffic_manager)"/>
       <param name="max_real_delta_seconds" value="$(var max_real_delta_seconds)"/>
+      <param name="tick_follower" value="$(var tick_follower)"/>
+      <param name="spawn_point_ground_snap" value="$(var spawn_point_ground_snap)"/>
+      <param name="spawn_point_ground_offset_z" value="$(var spawn_point_ground_offset_z)"/>
+      <param name="initial_pose_ground_offset_z" value="$(var initial_pose_ground_offset_z)"/>
+      <param name="force_load_world" value="$(var force_load_world)"/>
+      <param name="min_positive_throttle" value="$(var min_positive_throttle)"/>
+      <param name="min_positive_throttle_speed_threshold" value="$(var min_positive_throttle_speed_threshold)"/>
+      <param name="no_rendering_mode" value="$(var no_rendering_mode)"/>
+      <param name="max_substep_delta_time" value="$(var max_substep_delta_time)"/>
+      <param name="map_origin_x" value="$(var map_origin_x)"/>
+      <param name="map_origin_y" value="$(var map_origin_y)"/>
+      <param name="publish_ground_truth_objects" value="$(var publish_ground_truth_objects)"/>
+      <param name="sensor_kit_name" value="$(var sensor_kit_name)"/>
+      <param name="sensor_mapping_file" value="$(var sensor_mapping_file)"/>
+      <param name="publish_ground_truth_localization" value="$(var use_e2e_planning)"/>
+      <param name="max_wheel_steer_angle_deg" value="$(var max_wheel_steer_angle_deg)"/>
+      <param name="flatten_steering_curve" value="$(var flatten_steering_curve)"/>
+      <param name="wake_sleeping_physics" value="$(var wake_sleeping_physics)"/>
+      <param name="traffic_light.publish" value="$(var traffic_light.publish)"/>
+      <param name="traffic_light.force_green" value="$(var traffic_light.force_green)"/>
+      <param name="traffic_light.map_path" value="$(var traffic_light.map_path)"/>
+      <param name="traffic_light.match_distance" value="$(var traffic_light.match_distance)"/>
+      <param name="traffic_light.match_ratio" value="$(var traffic_light.match_ratio)"/>
+      <param name="traffic_light.id_map" value="$(var traffic_light.id_map)"/>
     </node>
 
     <arg name="input_control_cmd" default="/control/command/control_cmd"/>
     <arg name="input_odometry" default="/localization/kinematic_state"/>
     <arg name="input_steering" default="/vehicle/status/steering_status"/>
     <arg name="output_actuation_cmd" default="/control/command/actuation_cmd"/>
-    <arg name="config_file" default="$(find-pkg-share autoware_carla_interface)/raw_vehicle_cmd_converter.param.yaml"/>
+    <arg name="raw_vehicle_cmd_converter_config" default="$(find-pkg-share autoware_carla_interface)/config/raw_vehicle_cmd_converter.param.yaml"/>
 
     <node pkg="autoware_raw_vehicle_cmd_converter" exec="autoware_raw_vehicle_cmd_converter_node" name="autoware_raw_vehicle_cmd_converter" output="screen">
-      <param from="$(var config_file)" allow_substs="true"/>
+      <param from="$(var raw_vehicle_cmd_converter_config)" allow_substs="true"/>
       <remap from="~/input/control_cmd" to="$(var input_control_cmd)"/>
       <remap from="~/input/odometry" to="$(var input_odometry)"/>
       <remap from="~/input/steering" to="$(var input_steering)"/>
       <remap from="~/output/actuation_cmd" to="$(var output_actuation_cmd)"/>
     </node>
 
-    <!-- Awsim configuration frame to CARLA frame -->
-    <node pkg="tf2_ros" exec="static_transform_publisher" name="carla_velodyne_top" args="0 0 1 -1.5386 -0.015 0.001 velodyne_top velodyne_top_changed"/>
-    <node pkg="tf2_ros" exec="static_transform_publisher" name="carla_imu" args="0 0 1 -3.10519265 -0.015 -3.14059265359 tamagawa/imu_link tamagawa/imu_link_changed"/>
+    <!-- Static transforms disabled for carla_sensor_kit - these were AWSIM-specific -->
+    <!-- TODO: Make these conditional based on sensor_model parameter -->
+    <!-- <node pkg="tf2_ros" exec="static_transform_publisher" name="carla_velodyne_top" args="0 0 1 -1.5386 -0.015 0.001 velodyne_top velodyne_top_changed"/> -->
+    <!-- <node pkg="tf2_ros" exec="static_transform_publisher" name="carla_imu" args="0 0 1 -3.10519265 -0.015 -3.14059265359 tamagawa/imu_link tamagawa/imu_link_changed"/> -->
 
-    <!-- Relay single lidar to concatenated pointcloud topic -->
-    <node pkg="topic_tools" exec="relay" name="lidar_concatenation_relay" args="/sensing/lidar/top/pointcloud_before_sync /sensing/lidar/concatenated/pointcloud"/>
+    <!-- Relay CAM_FRONT to traffic_light namespace for traffic light recognition.
+         These relays subscribe the raw image, which forces the interface to
+         convert and publish every CAM_FRONT frame; skip them in light-weight
+         mode like the republish nodes below. -->
+    <node pkg="topic_tools" exec="relay" name="traffic_light_image_relay" args="/sensing/camera/CAM_FRONT/image_raw /sensing/camera/traffic_light/image_raw"/>
+    <node pkg="topic_tools" exec="relay" name="traffic_light_camera_info_relay" args="/sensing/camera/CAM_FRONT/camera_info /sensing/camera/traffic_light/camera_info"/>
+
+    <!-- Image transport nodes to create compressed versions for all cameras -->
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_front_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_FRONT/image_raw -r out/compressed:=/sensing/camera/CAM_FRONT/image_raw/compressed"
+    />
+
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_front_left_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_FRONT_LEFT/image_raw -r out/compressed:=/sensing/camera/CAM_FRONT_LEFT/image_raw/compressed"
+      unless="$(var use_light_weight_sensor_mapping)"
+    />
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_front_right_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_FRONT_RIGHT/image_raw -r out/compressed:=/sensing/camera/CAM_FRONT_RIGHT/image_raw/compressed"
+      unless="$(var use_light_weight_sensor_mapping)"
+    />
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_back_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_BACK/image_raw -r out/compressed:=/sensing/camera/CAM_BACK/image_raw/compressed"
+      unless="$(var use_light_weight_sensor_mapping)"
+    />
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_back_left_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_BACK_LEFT/image_raw -r out/compressed:=/sensing/camera/CAM_BACK_LEFT/image_raw/compressed"
+      unless="$(var use_light_weight_sensor_mapping)"
+    />
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="cam_back_right_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/CAM_BACK_RIGHT/image_raw -r out/compressed:=/sensing/camera/CAM_BACK_RIGHT/image_raw/compressed"
+      unless="$(var use_light_weight_sensor_mapping)"
+    />
+    <node
+      pkg="image_transport"
+      exec="republish"
+      name="traffic_light_republish"
+      args="raw compressed --ros-args -r in:=/sensing/camera/traffic_light/image_raw -r out/compressed:=/sensing/camera/traffic_light/image_raw/compressed"
+    />
+
+    <!-- Multi-camera combiner for RViz visualization -->
+    <node pkg="autoware_carla_interface" exec="multi_camera_combiner" output="screen" unless="$(var use_light_weight_sensor_mapping)"/>
+
+    <!-- E2E Planning Infrastructure -->
+    <group if="$(var use_e2e_planning)">
+      <!-- localization/kinematic_state and the map->base_link TF are published
+           directly from the CARLA ground truth by the interface node
+           (publish_ground_truth_localization); the former GNSS round-trip via
+           vehicle_velocity_converter + carla_state_publisher duplicated those
+           topics with additional latency. -->
+
+      <!-- Derive acceleration from the ground-truth odometry -->
+      <node pkg="autoware_twist2accel" exec="autoware_twist2accel_node" name="twist2accel" output="screen">
+        <param name="use_sim_time" value="$(var use_sim_time)"/>
+        <param from="$(find-pkg-share autoware_twist2accel)/config/twist2accel.param.yaml"/>
+        <param name="use_odom" value="true"/>
+        <param name="accel_lowpass_gain" value="0.5"/>
+        <remap from="input/odom" to="/localization/kinematic_state"/>
+        <remap from="output/accel" to="/localization/acceleration"/>
+      </node>
+
+      <!-- Minimal control: trajectory follower only -->
+      <node_container pkg="rclcpp_components" exec="component_container_mt" name="e2e_control_container" namespace="" output="screen">
+        <composable_node pkg="autoware_trajectory_follower_node" plugin="autoware::motion::control::trajectory_follower_node::Controller" name="trajectory_follower">
+          <param name="use_sim_time" value="$(var use_sim_time)"/>
+          <param name="lateral_controller_mode" value="mpc"/>
+          <param name="longitudinal_controller_mode" value="pid"/>
+          <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/trajectory_follower/trajectory_follower_node.param.yaml"/>
+          <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/trajectory_follower/lateral/mpc.param.yaml"/>
+          <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/trajectory_follower/longitudinal/pid.param.yaml"/>
+          <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/common/nearest_search.param.yaml"/>
+          <param from="$(find-pkg-share $(var vehicle_model)_description)/config/vehicle_info.param.yaml"/>
+          <remap from="~/input/reference_trajectory" to="/planning/trajectory"/>
+          <remap from="~/input/current_odometry" to="/localization/kinematic_state"/>
+          <remap from="~/input/current_accel" to="/localization/acceleration"/>
+          <remap from="~/input/current_steering" to="/vehicle/status/steering_status"/>
+          <remap from="~/input/current_operation_mode" to="/system/operation_mode/state"/>
+          <remap from="~/output/control_cmd" to="/trajectory_follower/control_cmd"/>
+          <remap from="~/output/predicted_trajectory" to="/control/trajectory_follower/predicted_trajectory"/>
+          <remap from="~/output/lateral_diagnostic" to="/control/trajectory_follower/lateral/diagnostic"/>
+          <remap from="~/output/longitudinal_diagnostic" to="/control/trajectory_follower/longitudinal/diagnostic"/>
+        </composable_node>
+      </node_container>
+
+      <!-- shift_decider runs as standalone node -->
+      <include file="$(find-pkg-share autoware_agnocast_wrapper)/launch/agnocast_env.launch.xml"/>
+      <node pkg="autoware_shift_decider" exec="autoware_shift_decider" name="autoware_shift_decider" output="screen">
+        <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/shift_decider/shift_decider.param.yaml"/>
+        <remap from="input/control_cmd" to="/trajectory_follower/control_cmd"/>
+        <remap from="input/state" to="/autoware/state"/>
+        <remap from="input/current_gear" to="/vehicle/status/gear_status"/>
+        <remap from="output/gear_cmd" to="/control/shift_decider/gear_cmd"/>
+        <env name="LD_PRELOAD" value="$(var ld_preload_value)"/>
+      </node>
+
+      <node pkg="topic_tools" exec="relay" name="trajectory_follower_control_cmd_relay" output="log" args="/trajectory_follower/control_cmd /trajectory_follower_control_cmd"/>
+
+      <!-- External command selector (required for engagement) -->
+      <include file="$(find-pkg-share autoware_external_cmd_selector)/launch/external_cmd_selector.launch.py">
+        <arg name="use_intra_process" value="false"/>
+        <arg name="target_container" value="/e2e_control_container"/>
+        <arg name="external_cmd_selector_param_path" value="$(find-pkg-share $(var launch_config_pkg))/config/control/external_cmd_selector/external_cmd_selector.param.yaml"/>
+        <arg name="output/current_selector_mode" value="/control/external_cmd_selector/current_selector_mode"/>
+      </include>
+
+      <!-- Vehicle command gate for operation mode management -->
+      <let name="check_external_emergency_heartbeat" value="false"/>
+      <node pkg="autoware_vehicle_cmd_gate" exec="vehicle_cmd_gate_exe" name="vehicle_cmd_gate" output="screen">
+        <param from="$(find-pkg-share $(var launch_config_pkg))/config/control/vehicle_cmd_gate/vehicle_cmd_gate.param.yaml"/>
+        <param from="$(find-pkg-share $(var vehicle_model)_description)/config/vehicle_info.param.yaml"/>
+        <param name="use_emergency_handling" value="false"/>
+        <param name="check_external_emergency_heartbeat" value="false"/>
+
+        <remap from="input/steering" to="/vehicle/status/steering_status"/>
+        <remap from="input/auto/control_cmd" to="/trajectory_follower/control_cmd"/>
+        <remap from="input/auto/turn_indicators_cmd" to="/planning/turn_indicators_cmd"/>
+        <remap from="input/auto/hazard_lights_cmd" to="/planning/hazard_lights_cmd"/>
+        <remap from="input/auto/gear_cmd" to="/control/shift_decider/gear_cmd"/>
+
+        <remap from="input/external/control_cmd" to="/external/selected/control_cmd"/>
+        <remap from="input/external/turn_indicators_cmd" to="/external/selected/turn_indicators_cmd"/>
+        <remap from="input/external/hazard_lights_cmd" to="/external/selected/hazard_lights_cmd"/>
+        <remap from="input/external/gear_cmd" to="/external/selected/gear_cmd"/>
+        <remap from="input/external_emergency_stop_heartbeat" to="/external/selected/heartbeat"/>
+
+        <remap from="input/engage" to="/autoware/engage"/>
+        <remap from="input/gate_mode" to="/control/gate_mode_cmd"/>
+        <remap from="output/gate_mode" to="/control/current_gate_mode"/>
+        <remap from="output/engage" to="/api/autoware/get/engage"/>
+        <remap from="output/control_cmd" to="/control/command/control_cmd"/>
+        <remap from="output/gear_cmd" to="/control/command/gear_cmd"/>
+        <remap from="output/turn_indicators_cmd" to="/control/command/turn_indicators_cmd"/>
+        <remap from="output/hazard_lights_cmd" to="/control/command/hazard_lights_cmd"/>
+      </node>
+    </group>
   </group>
 </launch>

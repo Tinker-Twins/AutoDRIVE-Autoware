@@ -2,6 +2,85 @@
 Changelog for package autoware_vehicle_cmd_gate
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(design): align the control node designs with the packages they describe (`#13340 <https://github.com/autowarefoundation/autoware_universe/issues/13340>`_)
+  * fix(design): align the control node designs with the packages they describe
+  ControlCommandGate and the operation mode transition manager name a plugin
+  class and pin publishers that do not match the built package: the registered
+  component is ControlCmdGate, and the transition flags belong on the design
+  graph rather than on global: pins that link_manager skips.
+  TrajectoryFollower declares three debug publishers with message types the node
+  never publishes and a stop_reason publisher it does not create at all.
+  VehicleCmdGate keeps gate_mode and engage on their official topic names through
+  remap_target: alone, so the two inputs are connected through the design.
+  * fix(autoware_operation_mode_transition_manager): declare the system and legacy interfaces as remap targets
+  The operation mode state publisher, the two operation mode change services and
+  the legacy engage and gate mode publishers are node-side fixed names. Declaring
+  them as remap targets puts them on the design graph; a port pinned with global:
+  is skipped by link_manager and the exporter emits no remap for it.
+  ---------
+* fix(control): declare the fixed-name compatibility interfaces in the control node designs (`#13281 <https://github.com/autowarefoundation/autoware_universe/issues/13281>`_)
+  * fix(control): declare the fixed-name compatibility interfaces in the control node designs
+  operation_mode_transition_manager subscribes /control/current_gate_mode and
+  /control/external_cmd_selector/current_selector_mode and calls
+  /control/external_cmd_selector/select_external_command by fixed name; the
+  gate serves the ADAPI pause/stop interfaces under /control/vehicle_cmd_gate.
+  Declaring these ports with their remap_target lets a system design connect
+  them and keep the fixed names when the module hierarchy nests the nodes.
+  * fix(control): declare the multi-publisher gate_mode_cmd and engage topics as global
+  ---------
+* refactor(control): move node design files into each package (`#13100 <https://github.com/autowarefoundation/autoware_universe/issues/13100>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat(autoware_vehicle_cmd_gate): apply to CIE (`#12654 <https://github.com/autowarefoundation/autoware_universe/issues/12654>`_)
+  * feat: apply to CIE
+  * chore: re-trigger CI
+  * chore: re-trigger CI
+  ---------
+* Contributors: Yutaro Kobayashi, github-actions
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat(control_command_filter, vehicle_cmd_gate): add logging capabilities for command limits (`#12250 <https://github.com/mitsudome-r/autoware_universe/issues/12250>`_)
+  * feat(control_command_filter): add logging capabilities for command limits
+  * feat(vehicle_cmd_filter): add logging for velocity, acceleration, jerk, and steering limits
+  * feat(command_filter): enhance logging by adding clock support for throttling
+* Contributors: Kyoichi Sugahara, github-actions
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix(vehicle_cmd_gate): fix funcArgNamesDifferent (`#11977 <https://github.com/autowarefoundation/autoware_universe/issues/11977>`_)
+  fix(vehicle_cmd_gate):
+* feat: control : fix contol packages compile error when using ros2 jazzy (`#11556 <https://github.com/autowarefoundation/autoware_universe/issues/11556>`_)
+* Contributors: Ryohsuke Mitsudome, Ryuta Kambe, 心刚
+
+0.49.0 (2025-12-30)
+-------------------
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(vehicle_cmd_gate): use throttle log (`#10424 <https://github.com/autowarefoundation/autoware_universe/issues/10424>`_)
+  * feat(vehicle_cmd_gate): use throttle log
+  * feat(vehicle_cmd_gate): use throttle log
+  ---------
+* fix(autoware_control_command_gate, autoware_vehicle_cmd_gate): remove unused function  (`#11207 <https://github.com/autowarefoundation/autoware_universe/issues/11207>`_)
+  * fix(autoware_control_command_gate): remove unused function
+  * remove unused function
+  ---------
+* Contributors: Ryohsuke Mitsudome, Ryuta Kambe, Takagi, Isamu
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 * feat(autoware_vehicle_cmd_gate): steer rate limit with lateral jerk constraint (`#11057 <https://github.com/autowarefoundation/autoware_universe/issues/11057>`_)

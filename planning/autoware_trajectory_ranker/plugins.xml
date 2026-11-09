@@ -16,14 +16,6 @@
     </description>
   </class>
 
-  <!-- Time To Collision Metric -->
-  <class type="autoware::trajectory_ranker::metrics::TimeToCollision"
-         base_class_type="autoware::trajectory_ranker::metrics::MetricInterface">
-    <description>
-      Evaluates time to collision with obstacles
-    </description>
-  </class>
-
   <!-- Distance Metric -->
   <class type="autoware::trajectory_ranker::metrics::TravelDistance"
          base_class_type="autoware::trajectory_ranker::metrics::MetricInterface">
@@ -45,6 +37,14 @@
          base_class_type="autoware::trajectory_ranker::metrics::MetricInterface">
     <description>
       Evaluates steering consistency and smoothness
+    </description>
+  </class>
+
+  <!-- Trajectory Consistency Metric -->
+  <class type="autoware::trajectory_ranker::metrics::TrajectoryConsistency"
+         base_class_type="autoware::trajectory_ranker::metrics::MetricInterface">
+    <description>
+      Evaluates trajectory endpoint consistency (lateral variance in ego frame)
     </description>
   </class>
 </library>

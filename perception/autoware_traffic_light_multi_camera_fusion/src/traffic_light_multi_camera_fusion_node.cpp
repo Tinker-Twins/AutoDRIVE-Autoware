@@ -14,30 +14,35 @@
 
 #include "traffic_light_multi_camera_fusion_node.hpp"
 
-#include <autoware_lanelet2_extension/utility/message_conversion.hpp>
-#include <autoware_lanelet2_extension/utility/query.hpp>
+#include <autoware/lanelet2_utils/conversion.hpp>
 
-#include <algorithm>
-#include <map>
+#include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace autoware::traffic_light
 {
 
-MultiCameraFusion::MultiCameraFusion(const rclcpp::NodeOptions & node_options)
+MultiCameraFusionNode::MultiCameraFusionNode(const rclcpp::NodeOptions & node_options)
 : Node("traffic_light_multi_camera_fusion", node_options)
 {
-  using std::placeholders::_1;
-  using std::placeholders::_2;
-  using std::placeholders::_3;
-
   std::vector<std::string> camera_namespaces =
     this->declare_parameter<std::vector<std::string>>("camera_namespaces");
-  is_approximate_sync_ = this->declare_parameter<bool>("approximate_sync");
-  message_lifespan_ = this->declare_parameter<double>("message_lifespan");
+  const bool is_approximate_sync = this->declare_parameter<bool>("approximate_sync");
+
+  fusion_config_.message_lifespan = this->declare_parameter<double>("message_lifespan");
+  fusion_config_.prior_log_odds = this->declare_parameter<double>("prior_log_odds");
+
+  fusion_config_.use_signal_consistency_check =
+    this->declare_parameter<bool>("signal_consistency_check.enable");
+  fusion_config_.publish_partial_matched_signal =
+    this->declare_parameter<bool>("signal_consistency_check.publish_partial_matched_signal");
+  fusion_config_.use_map_based_signal_filter =
+    this->declare_parameter<bool>("map_based_signal_filter.enable");
+
+  fusion_ = MultiCameraFusion(fusion_config_);
+
   for (const std::string & camera_ns : camera_namespaces) {
     std::string signal_topic = camera_ns + "/classification/traffic_signals";
     std::string roi_topic = camera_ns + "/detection/rois";
@@ -48,169 +53,87 @@ MultiCameraFusion::MultiCameraFusion(const rclcpp::NodeOptions & node_options)
       this, signal_topic, rclcpp::QoS{1}.get_rmw_qos_profile()));
     cam_info_subs_.emplace_back(new mf::Subscriber<CamInfoType>(
       this, cam_info_topic, rclcpp::SensorDataQoS().get_rmw_qos_profile()));
-    if (is_approximate_sync_ == false) {
+    if (is_approximate_sync == false) {
       exact_sync_subs_.emplace_back(new ExactSync(
         ExactSyncPolicy(10), *(cam_info_subs_.back()), *(roi_subs_.back()),
         *(signal_subs_.back())));
       exact_sync_subs_.back()->registerCallback(
-        std::bind(&MultiCameraFusion::trafficSignalRoiCallback, this, _1, _2, _3));
+        &MultiCameraFusionNode::traffic_signal_roi_callback, this);
     } else {
       approximate_sync_subs_.emplace_back(new ApproximateSync(
         ApproximateSyncPolicy(10), *(cam_info_subs_.back()), *(roi_subs_.back()),
         *(signal_subs_.back())));
       approximate_sync_subs_.back()->registerCallback(
-        std::bind(&MultiCameraFusion::trafficSignalRoiCallback, this, _1, _2, _3));
+        &MultiCameraFusionNode::traffic_signal_roi_callback, this);
     }
   }
 
   map_sub_ = create_subscription<autoware_map_msgs::msg::LaneletMapBin>(
     "~/input/vector_map", rclcpp::QoS{1}.transient_local(),
-    std::bind(&MultiCameraFusion::mapCallback, this, _1));
+    [this](const AUTOWARE_MESSAGE_CONST_SHARED_PTR(autoware_map_msgs::msg::LaneletMapBin) & msg) {
+      this->map_callback(msg);
+    });
   signal_pub_ = create_publisher<NewSignalArrayType>("~/output/traffic_signals", rclcpp::QoS{1});
+
+  diagnostics_interface_ptr_ =
+    std::make_unique<autoware_utils::BasicDiagnosticsInterface<autoware::agnocast_wrapper::Node>>(
+      this, "traffic light conflict status");
 }
 
-void MultiCameraFusion::trafficSignalRoiCallback(
-  const CamInfoType::ConstSharedPtr cam_info_msg, const RoiArrayType::ConstSharedPtr roi_msg,
-  const SignalArrayType::ConstSharedPtr signal_msg)
+void MultiCameraFusionNode::traffic_signal_roi_callback(
+  const AUTOWARE_MESSAGE_CONST_SHARED_PTR(CamInfoType) & cam_info_msg,
+  const AUTOWARE_MESSAGE_CONST_SHARED_PTR(RoiArrayType) & roi_msg,
+  const AUTOWARE_MESSAGE_CONST_SHARED_PTR(SignalArrayType) & signal_msg)
 {
   rclcpp::Time stamp(roi_msg->header.stamp);
-  /*
-  Insert the received record array to the table.
-  Attention should be payed that this record array might not have the newest timestamp
-  */
-  record_arr_set_.insert(
-    utils::FusionRecordArr{cam_info_msg->header, *cam_info_msg, *roi_msg, *signal_msg});
 
-  std::map<IdType, utils::FusionRecord> fused_record_map, grouped_record_map;
-  multiCameraFusion(fused_record_map);
-  groupFusion(fused_record_map, grouped_record_map);
+  if (!fusion_config_.lanelet_map_ptr) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "Vector map has not arrived yet. No traffic light groups will be published until it is "
+      "received.");
+  }
 
-  NewSignalArrayType msg_out;
-  convertOutputMsg(grouped_record_map, msg_out);
-  msg_out.stamp = cam_info_msg->header.stamp;
-  signal_pub_->publish(msg_out);
-}
+  const MultiCameraFusionResult result = fusion_.fuse(*cam_info_msg, *roi_msg, *signal_msg);
+  for (const auto & unmapped_id : result.unmapped_traffic_light_ids) {
+    RCLCPP_WARN_STREAM(
+      get_logger(), "Found Traffic Light Id = " << unmapped_id << " which is not defined in Map");
+  }
+  signal_pub_->publish(result.traffic_light_groups);
 
-void MultiCameraFusion::mapCallback(
-  const autoware_map_msgs::msg::LaneletMapBin::ConstSharedPtr input_msg)
-{
-  lanelet::LaneletMapPtr lanelet_map_ptr = std::make_shared<lanelet::LaneletMap>();
-
-  lanelet::utils::conversion::fromBinMsg(*input_msg, lanelet_map_ptr);
-  lanelet::ConstLanelets all_lanelets = lanelet::utils::query::laneletLayer(lanelet_map_ptr);
-  std::vector<lanelet::AutowareTrafficLightConstPtr> all_lanelet_traffic_lights =
-    lanelet::utils::query::autowareTrafficLights(all_lanelets);
-  for (auto tl_itr = all_lanelet_traffic_lights.begin(); tl_itr != all_lanelet_traffic_lights.end();
-       ++tl_itr) {
-    lanelet::AutowareTrafficLightConstPtr tl = *tl_itr;
-
-    auto lights = tl->trafficLights();
-    for (const auto & light : lights) {
-      traffic_light_id_to_regulatory_ele_id_[light.id()].emplace_back(tl->id());
-    }
+  if (result.conflicted_regulatory_element_status.size() > 0) {
+    publish_diagnostics(result.conflicted_regulatory_element_status, stamp);
   }
 }
 
-void MultiCameraFusion::convertOutputMsg(
-  const std::map<IdType, utils::FusionRecord> & grouped_record_map, NewSignalArrayType & msg_out)
+void MultiCameraFusionNode::map_callback(
+  const AUTOWARE_MESSAGE_CONST_SHARED_PTR(autoware_map_msgs::msg::LaneletMapBin) & input_msg)
 {
-  msg_out.traffic_light_groups.clear();
-  for (const auto & p : grouped_record_map) {
-    IdType reg_ele_id = p.first;
-    const SignalType & signal = p.second.signal;
-    NewSignalType signal_out;
-    signal_out.traffic_light_group_id = reg_ele_id;
-    for (const auto & ele : signal.elements) {
-      signal_out.elements.push_back(utils::convertT4toAutoware(ele));
-    }
-    msg_out.traffic_light_groups.push_back(signal_out);
-  }
+  fusion_config_.lanelet_map_ptr = autoware::experimental::lanelet2_utils::remove_const(
+    autoware::experimental::lanelet2_utils::from_autoware_map_msgs(*input_msg));
+  fusion_ = MultiCameraFusion(fusion_config_);
 }
 
-void MultiCameraFusion::multiCameraFusion(std::map<IdType, utils::FusionRecord> & fused_record_map)
+void MultiCameraFusionNode::publish_diagnostics(
+  const std::vector<ConflictInfo> & conflicted_regulatory_element_status, rclcpp::Time stamp)
 {
-  fused_record_map.clear();
-  /*
-  this should not happen. Just in case
-  */
-  if (record_arr_set_.empty()) {
-    RCLCPP_ERROR(get_logger(), "record_arr_set_ is empty! This should not happen");
-    return;
-  }
-  const rclcpp::Time & newest_stamp(record_arr_set_.rbegin()->header.stamp);
-  for (auto it = record_arr_set_.begin(); it != record_arr_set_.end();) {
-    /*
-    remove all old record arrays whose timestamp difference with newest record is larger than
-    threshold
-    */
-    if (
-      (newest_stamp - rclcpp::Time(it->header.stamp)) >
-      rclcpp::Duration::from_seconds(message_lifespan_)) {
-      it = record_arr_set_.erase(it);
-    } else {
-      /*
-      generate fused record result with the saved records
-      */
-      const utils::FusionRecordArr & record_arr = *it;
-      for (size_t i = 0; i < record_arr.rois.rois.size(); i++) {
-        const RoiType & roi = record_arr.rois.rois[i];
-        auto signal_it = std::find_if(
-          record_arr.signals.signals.begin(), record_arr.signals.signals.end(),
-          [roi](const SignalType & s1) { return roi.traffic_light_id == s1.traffic_light_id; });
-        /*
-        failed to find corresponding signal. skip it
-        */
-        if (signal_it == record_arr.signals.signals.end()) {
-          continue;
-        }
-        utils::FusionRecord record{record_arr.header, record_arr.cam_info, roi, *signal_it};
-        /*
-        if this traffic light is not detected yet or can be updated by higher priority record,
-        update it
-        */
-        if (
-          fused_record_map.find(roi.traffic_light_id) == fused_record_map.end() ||
-          utils::compareRecord(record, fused_record_map[roi.traffic_light_id]) >= 0) {
-          fused_record_map[roi.traffic_light_id] = record;
-        }
-      }
-      it++;
-    }
-  }
-}
+  diagnostics_interface_ptr_->clear();
 
-void MultiCameraFusion::groupFusion(
-  const std::map<IdType, utils::FusionRecord> & fused_record_map,
-  std::map<IdType, utils::FusionRecord> & grouped_record_map)
-{
-  grouped_record_map.clear();
-  for (const auto & p : fused_record_map) {
-    IdType roi_id = p.second.roi.traffic_light_id;
-    /*
-    this should not happen
-    */
-    if (traffic_light_id_to_regulatory_ele_id_.count(roi_id) == 0) {
-      RCLCPP_WARN_STREAM(
-        get_logger(), "Found Traffic Light Id = " << roi_id << " which is not defined in Map");
-      continue;
-    }
-
-    /*
-    keep the best record for every regulatory element id
-    */
-    const auto reg_ele_id_vec =
-      traffic_light_id_to_regulatory_ele_id_[p.second.roi.traffic_light_id];
-    for (const auto & reg_ele_id : reg_ele_id_vec) {
-      if (
-        grouped_record_map.count(reg_ele_id) == 0 ||
-        utils::compareRecord(p.second, grouped_record_map[reg_ele_id]) >= 0) {
-        grouped_record_map[reg_ele_id] = p.second;
-      }
-    }
+  // publish only conflicted RE status
+  for (const auto & conflicted_re : conflicted_regulatory_element_status) {
+    diagnostics_interface_ptr_->add_key_value(
+      std::to_string(static_cast<int64_t>(conflicted_re.id)),
+      static_cast<int>(conflicted_re.conflict_type));
   }
+
+  diagnostics_interface_ptr_->update_level_and_message(
+    diagnostic_msgs::msg::DiagnosticStatus::WARN,
+    "Detected traffic light signal conflict in the fusion process.");
+
+  diagnostics_interface_ptr_->publish(stamp);
 }
 
 }  // namespace autoware::traffic_light
 
 #include <rclcpp_components/register_node_macro.hpp>
-RCLCPP_COMPONENTS_REGISTER_NODE(autoware::traffic_light::MultiCameraFusion)
+RCLCPP_COMPONENTS_REGISTER_NODE(autoware::traffic_light::MultiCameraFusionNode)

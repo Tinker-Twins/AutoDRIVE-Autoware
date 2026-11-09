@@ -24,7 +24,7 @@
         "threshold_to_estimate_scale": {
           "type": "number",
           "description": "Angular speed radians for scale estimation threshold.",
-          "default": 0.1
+          "default": 0.05
         },
         "percentage_scale_rate_allow_correct": {
           "type": "number",
@@ -147,7 +147,17 @@
             "decay_coefficient": {
               "type": "number",
               "description": "Decay coefficient for EKF.",
-              "default": 0.99999998
+              "default": 0.9999999998
+            },
+            "samples_in_bounds_to_init": {
+              "type": "integer",
+              "description": "Number of in bounds consecutive samples to initialize EKF.",
+              "default": 250
+            },
+            "max_reinitialization_retries": {
+              "type": "integer",
+              "description": "Maximum number of reinitialization retries for EKF before triggering an error.",
+              "default": 5
             }
           },
           "required": [
@@ -155,7 +165,9 @@
             "variance_p_angle",
             "measurement_noise_r_angle",
             "min_covariance_angle",
-            "decay_coefficient"
+            "decay_coefficient",
+            "samples_in_bounds_to_init",
+            "max_reinitialization_retries"
           ]
         },
         "scale_imu_injection": {
@@ -179,9 +191,14 @@
         "on_off_correction": {
           "type": "object",
           "properties": {
-            "correct_for_bias": {
+            "correct_for_static_bias": {
               "type": "boolean",
-              "description": "Enable/disable bias correction.",
+              "description": "Enable/disable static bias correction.",
+              "default": true
+            },
+            "correct_for_dynamic_bias": {
+              "type": "boolean",
+              "description": "Enable/disable dynamic bias correction.",
               "default": false
             },
             "correct_for_scale": {
@@ -190,7 +207,7 @@
               "default": false
             }
           },
-          "required": ["correct_for_bias", "correct_for_scale"]
+          "required": ["correct_for_static_bias", "correct_for_dynamic_bias", "correct_for_scale"]
         }
       },
       "required": [

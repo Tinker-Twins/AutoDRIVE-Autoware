@@ -3,7 +3,10 @@ project(autoware_cuda_pointcloud_preprocessor)
 
 find_package(ament_cmake_auto REQUIRED)
 find_package(CUDA)
-find_package(agnocastlib)
+
+if("$ENV{ENABLE_AGNOCAST}")
+  find_package(agnocastlib)
+endif()
 
 if(NOT ${CUDA_FOUND})
   message(WARNING "cuda was not found, so the autoware_cuda_pointcloud_preprocessor package will not be built.")
@@ -36,6 +39,7 @@ endif()
 if(BUILD_TESTING)
     list(APPEND AMENT_LINT_AUTO_EXCLUDE ament_cmake_uncrustify)
     find_package(ament_lint_auto REQUIRED)
+    find_package(ament_cmake_gtest REQUIRED)
     ament_lint_auto_find_test_dependencies()
 endif()
 
@@ -45,16 +49,23 @@ include_directories(
     ${CUDA_INCLUDE_DIRS}
 )
 
-# cSpell: ignore expt gencode
+# cSpell: ignore expt
 list(APPEND CUDA_NVCC_FLAGS "--expt-relaxed-constexpr -diag-suppress 20012")
 list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_75,code=sm_75")
 list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_86,code=sm_86")
 list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_87,code=sm_87")
 list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_89,code=sm_89")
-# NOTE(knzo25): PTX support for newer GPUs until we can compile directly
-list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_89,code=compute_89")
-# TODO(knzo25): enable when the driver supports it
-# list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_120,code=sm_120")
+if(CUDA_VERSION VERSION_GREATER_EQUAL "12.8")
+  if(CUDA_VERSION VERSION_LESS "13.0")
+    list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_101,code=sm_101")
+  else()  # CUDA 13.0 renamed SM101 to SM110
+    list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_110,code=sm_110")
+  endif()
+  list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_120,code=sm_120")
+  list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_120,code=compute_120")
+else()
+  list(APPEND CUDA_NVCC_FLAGS "-gencode arch=compute_89,code=compute_89")
+endif()
 
 # __host__ or __device__ annotation on lambda requires --extended-lambda nvcc flag
 list(APPEND CUDA_NVCC_FLAGS "--extended-lambda")
@@ -71,12 +82,10 @@ list(APPEND CUDA_NVCC_FLAGS "--extended-lambda")
 cuda_add_library(cuda_pointcloud_preprocessor_lib SHARED
   src/cuda_concatenate_data/cuda_combine_cloud_handler.cpp
   src/cuda_concatenate_data/cuda_combine_cloud_handler_kernel.cu
-  src/cuda_concatenate_data/cuda_cloud_collector.cpp
-  src/cuda_concatenate_data/cuda_collector_matching_strategy.cpp
   src/cuda_pointcloud_preprocessor/cuda_pointcloud_preprocessor.cu
   src/cuda_pointcloud_preprocessor/common_kernels.cu
-  src/cuda_pointcloud_preprocessor/organize_kernels.cu
   src/cuda_pointcloud_preprocessor/outlier_kernels.cu
+  src/cuda_outlier_filter/cuda_polar_voxel_noise_filter.cu
   src/cuda_pointcloud_preprocessor/undistort_kernels.cu
   src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter.cu
   src/cuda_outlier_filter/cuda_polar_voxel_outlier_filter.cu
@@ -84,6 +93,7 @@ cuda_add_library(cuda_pointcloud_preprocessor_lib SHARED
 
 target_link_libraries(cuda_pointcloud_preprocessor_lib
   ${autoware_pointcloud_preprocessor_TARGETS}
+  ${cuda_blackboard_LIBRARIES}
 )
 
 target_include_directories(cuda_pointcloud_preprocessor_lib SYSTEM PRIVATE
@@ -119,6 +129,7 @@ ament_auto_add_library(cuda_pointcloud_preprocessor SHARED
   src/cuda_pointcloud_preprocessor/cuda_pointcloud_preprocessor_node.cpp
   src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter_node.cpp
   src/cuda_outlier_filter/cuda_polar_voxel_outlier_filter_node.cpp
+  src/cuda_outlier_filter/cuda_polar_voxel_noise_filter_node.cpp
 )
 
 target_link_libraries(cuda_pointcloud_preprocessor
@@ -150,11 +161,61 @@ rclcpp_components_register_node(cuda_pointcloud_preprocessor
   EXECUTABLE cuda_polar_voxel_outlier_filter_node
 )
 
+# ========== PolarVoxel noise filter ==========
+rclcpp_components_register_node(cuda_pointcloud_preprocessor
+  PLUGIN "autoware::cuda_pointcloud_preprocessor::CudaPolarVoxelNoiseFilterNode"
+  EXECUTABLE cuda_polar_voxel_noise_filter_node
+)
+
+################################################################################
+# Tests (registered here, after the library target exists)
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_cuda_combine_cloud_handler
+    test/cuda_concatenate_data/test_cuda_combine_cloud_handler.cpp)
+  ament_target_dependencies(test_cuda_combine_cloud_handler
+    autoware_cuda_utils
+    autoware_pointcloud_preprocessor
+    autoware_point_types
+    autoware_sensing_msgs
+    autoware_utils
+    builtin_interfaces
+    cuda_blackboard
+    geometry_msgs
+    nav_msgs
+    rclcpp
+    sensor_msgs
+    tf2
+  )
+  target_link_libraries(test_cuda_combine_cloud_handler
+    cuda_pointcloud_preprocessor_lib
+    ${CUDA_LIBRARIES}
+  )
+  target_include_directories(test_cuda_combine_cloud_handler SYSTEM PRIVATE ${CUDA_INCLUDE_DIRS})
+endif()
+
 ################################################################################
 # Install
 install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  ament_add_gtest(test_cuda_pointcloud_preprocessor
+    test/test_cuda_pointcloud_preprocessor.cpp
+  )
+  target_link_libraries(test_cuda_pointcloud_preprocessor
+    cuda_pointcloud_preprocessor_lib
+    autoware_cuda_utils::autoware_cuda_utils
+    ${CUDA_LIBRARIES}
+  )
+  target_include_directories(test_cuda_pointcloud_preprocessor SYSTEM PRIVATE
+    ${autoware_cuda_utils_INCLUDE_DIRS}
+    ${autoware_pointcloud_preprocessor_INCLUDE_DIRS}
+    ${autoware_point_types_INCLUDE_DIRS}
+    ${cuda_blackboard_INCLUDE_DIRS}
+  )
+endif()
 
 install(
   TARGETS cuda_pointcloud_preprocessor_lib

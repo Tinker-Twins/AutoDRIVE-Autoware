@@ -17,7 +17,7 @@
 #include "yabloc_common/ground_server/util.hpp"
 
 #include <Eigen/Eigenvalues>
-#include <autoware_lanelet2_extension/utility/message_conversion.hpp>
+#include <autoware/lanelet2_utils/conversion.hpp>
 #include <yabloc_common/color.hpp>
 #include <yabloc_common/pub_sub.hpp>
 
@@ -44,7 +44,6 @@ GroundServer::GroundServer(const rclcpp::NodeOptions & options)
   K_(static_cast<int>(declare_parameter<int>("K")))
 {
   using std::placeholders::_1;
-  using std::placeholders::_2;
   const rclcpp::QoS map_qos = rclcpp::QoS(1).transient_local().reliable();
 
   auto on_pose = std::bind(&GroundServer::on_pose_stamped, this, _1);
@@ -109,8 +108,8 @@ void GroundServer::on_pose_stamped(const PoseStamped & msg)
 
 void GroundServer::on_map(const LaneletMapBin & msg)
 {
-  lanelet::LaneletMapPtr lanelet_map(new lanelet::LaneletMap);
-  lanelet::utils::conversion::fromBinMsg(msg, lanelet_map);
+  lanelet::LaneletMapPtr lanelet_map = autoware::experimental::lanelet2_utils::remove_const(
+    autoware::experimental::lanelet2_utils::from_autoware_map_msgs(msg));
 
   // These should be loaded from rosparam
   const std::set<std::string> ground_labels = {
@@ -206,8 +205,8 @@ GroundServer::GroundPlane GroundServer::estimate_ground(const Point & point)
   last_indices_ = indices;
 
   // Estimate normal vector using covariance matrix around the target point
-  Eigen::Matrix3f covariance;
-  Eigen::Vector4f centroid;
+  Eigen::Matrix3f covariance = Eigen::Matrix3f::Zero();
+  Eigen::Vector4f centroid = Eigen::Vector4f::Zero();
   pcl::compute3DCentroid(*cloud_, indices, centroid);
   pcl::computeCovarianceMatrix(*cloud_, indices, centroid, covariance);
 

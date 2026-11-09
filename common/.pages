@@ -9,6 +9,7 @@ nav:
       - 'comparisons': common/autoware_auto_common/design/comparisons
     - 'autoware_grid_map_utils': common/autoware_grid_map_utils
     - 'autoware_point_types': common/autoware_point_types
+    - 'Boundary Departure Checker': common/autoware_boundary_departure_checker
     - 'Geography Utils': common/autoware_geography_utils
     - 'Global Parameter Loader': common/autoware_global_parameter_loader/Readme
     - 'Glog Component': common/autoware_glog_component
@@ -29,11 +30,9 @@ nav:
     - 'autoware_overlay_rviz_plugin': common/autoware_overlay_rviz_plugin/autoware_overlay_rviz_plugin
     - 'autoware_mission_details_overlay_rviz_plugin': common/autoware_overlay_rviz_plugin/autoware_mission_details_overlay_rviz_plugin
     - 'bag_time_manager_rviz_plugin': common/bag_time_manager_rviz_plugin
-    - 'polar_grid': common/autoware_polar_grid/Readme
     - 'tier4_adapi_rviz_plugin': common/tier4_adapi_rviz_plugin
     - 'tier4_api_utils': common/tier4_api_utils
     - 'tier4_camera_view_rviz_plugin': common/tier4_camera_view_rviz_plugin
-    - 'tier4_datetime_rviz_plugin': common/tier4_datetime_rviz_plugin
     - 'tier4_localization_rviz_plugin': common/tier4_localization_rviz_plugin
     - 'tier4_planning_rviz_plugin': common/tier4_planning_rviz_plugin
     - 'tier4_state_rviz_plugin': common/tier4_state_rviz_plugin

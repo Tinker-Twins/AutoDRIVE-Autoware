@@ -7,6 +7,7 @@
       backward_length_buffer_for_blocking_object: 3.0 # [m]
       backward_length_from_intersection: 5.0 # [m]
       enable_stopped_vehicle_buffer: true
+      overhang_tolerance: 0.0 # [m]
 
       # turn signal
       min_length_for_turn_signal_activation: 10.0 # [m]
@@ -51,7 +52,7 @@
       safety_check:
         allow_loose_check_for_cancel: true
         enable_target_lane_bound_check: true
-        stopped_object_velocity_threshold: 1.0 # [m/s]
+        stopped_object_velocity_threshold: 1.0 # [m/s] Object whose velocity is less than the threshold is treated as static object.
         prepare:                                        # RSS parameters used during the prepare phase, regardless of whether the ego is searching for a safe path, canceling, or transitioning to another state.
           expected_front_deceleration: -1.0             # [m/s2]
           expected_rear_deceleration: -1.0              # [m/s2]
@@ -60,7 +61,7 @@
           lateral_distance_max_threshold: 0.5           # [m]
           longitudinal_distance_min_threshold: 1.0      # [m]
           longitudinal_velocity_delta_time: 0.0         # [s]
-          extended_polygon_policy: "along-path"         # [-] available options are `rectangle` or `along-path`
+          extended_polygon_policy: "along_path"         # [-] available options are `rectangle` or `along_path`
         execution:
           expected_front_deceleration: -1.0
           expected_rear_deceleration: -1.0
@@ -149,11 +150,24 @@
         max_lateral_jerk: 100.0            # [m/s3]
         overhang_tolerance: 0.0             # [m]
         unsafe_hysteresis_threshold: 5     # [/]
-        deceleration_sampling_num: 5 # [/]
+        deceleration_sampling_num: 5 # [/] Used to sample the approved lane change path, specifically for checking safety against leading objects.
 
       lane_change_finish_judge_buffer: 2.0      # [m]
       finish_judge_lateral_threshold: 0.1        # [m]
       finish_judge_lateral_angle_deviation: 1.0 # [deg]
+
+      # path miss detection
+      path_miss:
+        enable_path_miss_detection: false  # enable/disable path miss detection
+        threshold_longitudinal: 1.0       # [m] - max longitudinal deviation from lc end allowed (fixed, no scaling)
+
+        # path miss velocity scaling parameters
+        # Lateral threshold will be dynamically scaled based on ego velocity using these interpolation points
+        # At zero speed: stricter tolerance (to update lc path when ego is stopped)
+        # At low speeds: higher tolerance (to allow ego to follow lc path)
+        # At high speeds: stricter tolerance (to update lc path when ego is moving)
+        velocity_points: [ 0.0, 0.1, 0.11, 2.77, 2.78, 20.0 ]   # [m/s] - velocity points for interpolation
+        lateral_thresholds: [ 3.0, 3.0, 5.0,  5.0,  1.5,   0.8 ]     # corresponding lateral thresholds [m]
 
       # debug
       publish_debug_marker: true

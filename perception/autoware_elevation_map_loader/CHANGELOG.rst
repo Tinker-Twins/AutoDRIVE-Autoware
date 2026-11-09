@@ -2,6 +2,70 @@
 Changelog for package autoware_elevation_map_loader
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(design): align the perception node designs with the packages they describe (`#13339 <https://github.com/autowarefoundation/autoware_universe/issues/13339>`_)
+  The lanelet filter components register under the lanelet_filter:: namespace,
+  and the apollo instance segmentation and transfusion nodes are built with the
+  autoware\_ prefix on the executable name.
+  BEVFusion, StreamPetr and LidarFRNet name param file defaults that resolve to
+  nothing: the first two are missing the config/ prefix, and the three files
+  LidarFRNet names are called frnet.param.yaml, ml_package_frnet_ot128.param.yaml
+  and diagnostics_frnet.param.yaml.
+  ElevationMapLoader pins its map_hash input with global:, which keeps the port
+  out of the design graph: link_manager skips any connection whose target is a
+  global input port and the exporter emits no remap. remap_target: keeps the same
+  fixed topic name while letting the port take part in the graph.
+* refactor(perception): move node design files into each package (`#13104 <https://github.com/autowarefoundation/autoware_universe/issues/13104>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* Contributors: Ryohsuke Mitsudome, Taekjin LEE
+
+0.52.0 (2026-06-30)
+-------------------
+
+0.51.0 (2026-05-01)
+-------------------
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix(elevation_map_loader): fix jazzy build (`#11923 <https://github.com/autowarefoundation/autoware_universe/issues/11923>`_)
+* Contributors: Mete Fatih Cırıt, Ryohsuke Mitsudome
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* feat(autoware_lanelet2_utils): replace from/toBinMsg (Sensing, Visualization and Perception Component) (`#11785 <https://github.com/autowarefoundation/autoware_universe/issues/11785>`_)
+  * perception component toBinMsg replacement
+  * visualization component fromBinMsg replacement
+  * sensing component fromBinMsg replacement
+  * perception component fromBinMsg replacement
+  ---------
+* fix(autoware_elevation_map_loader): add empty point cloud guards (`#11747 <https://github.com/autowarefoundation/autoware_universe/issues/11747>`_)
+  * fix(autoware_elevation_map_loader): add empty point cloud guards
+  Add validation to check for empty point clouds before processing to prevent
+  undefined behavior in PCL functions and potential crashes.
+  - Add guard in onPointcloudMap callback
+  - Add guard in receiveMap after concatenation
+  * fix(autoware_elevation_map_loader): fix state management for empty point cloud
+  * fix(autoware_elevation_map_loader): use RCLCPP_WARN_THROTTLE for empty point cloud warnings
+  ---------
+* Contributors: Ryohsuke Mitsudome, Sarun MUKDAPITAK, Yutaka Kondo
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(planning, perception): replace wall_timer with generic timer (`#11005 <https://github.com/autowarefoundation/autoware_universe/issues/11005>`_)
+  * feat(planning, perception): replace wall_timer with generic timer
+  * use rclcpp::create_timer
+  * remove period_ns
+  ---------
+* Contributors: Mamoru Sobue, Ryohsuke Mitsudome
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 

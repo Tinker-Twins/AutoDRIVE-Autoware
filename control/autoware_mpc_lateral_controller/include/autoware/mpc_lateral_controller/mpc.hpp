@@ -15,6 +15,7 @@
 #ifndef AUTOWARE__MPC_LATERAL_CONTROLLER__MPC_HPP_
 #define AUTOWARE__MPC_LATERAL_CONTROLLER__MPC_HPP_
 
+#include "autoware/mpc_lateral_controller/log_writer.hpp"
 #include "autoware/mpc_lateral_controller/lowpass_filter.hpp"
 #include "autoware/mpc_lateral_controller/mpc_trajectory.hpp"
 #include "autoware/mpc_lateral_controller/qp_solver/qp_solver_interface.hpp"
@@ -23,15 +24,20 @@
 #include "autoware/trajectory_follower_base/control_horizon.hpp"
 #include "rclcpp/rclcpp.hpp"
 
+#include <tl_expected/expected.hpp>
+
 #include "autoware_control_msgs/msg/lateral.hpp"
 #include "autoware_internal_debug_msgs/msg/float32_multi_array_stamped.hpp"
 #include "autoware_planning_msgs/msg/trajectory.hpp"
 #include "autoware_vehicle_msgs/msg/steering_report.hpp"
 #include "geometry_msgs/msg/pose.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
 #include <deque>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +51,7 @@ using autoware_internal_debug_msgs::msg::Float32MultiArrayStamped;
 using autoware_planning_msgs::msg::Trajectory;
 using autoware_vehicle_msgs::msg::SteeringReport;
 using geometry_msgs::msg::Pose;
+using geometry_msgs::msg::PoseStamped;
 using nav_msgs::msg::Odometry;
 
 using Eigen::MatrixXd;
@@ -156,6 +163,24 @@ struct MPCData
   // Pose (position and orientation) of the nearest point in the trajectory.
   Pose nearest_pose{};
 
+  // Indices bounding the ego-nearest trajectory segment, used for debugging.
+  size_t nearest_segment_prev_idx{};
+  size_t nearest_segment_next_idx{};
+
+  // Ego-nearest trajectory segment, used for debugging.
+  Trajectory nearest_segment_trajectory{};
+
+  // Ego-nearest tracking info, used for debugging.
+  Float32MultiArrayStamped nearest_info{};
+
+  // Temporal tracking debug values.
+  double temporal_predicted_time{std::numeric_limits<double>::quiet_NaN()};
+  double temporal_observed_time{std::numeric_limits<double>::quiet_NaN()};
+  double temporal_fused_time{std::numeric_limits<double>::quiet_NaN()};
+  double temporal_window_min{std::numeric_limits<double>::quiet_NaN()};
+  double temporal_window_max{std::numeric_limits<double>::quiet_NaN()};
+  bool temporal_observation_used{false};
+
   // Current steering angle.
   double steer{};
 
@@ -191,10 +216,24 @@ struct MPCMatrix
   MPCMatrix() = default;
 };
 
-struct ResultWithReason
+struct MpcDebugTopicMessage
+{
+  Trajectory predicted_trajectory_frenet{};
+  Trajectory resampled_reference_trajectory{};
+  PoseStamped nearest_pose{};
+  Trajectory nearest_segment_trajectory{};
+  Float32MultiArrayStamped nearest_info{};
+};
+
+struct MpcResult
 {
   bool result{false};
   std::string reason{""};
+  Lateral ctrl_cmd{};
+  LateralHorizon ctrl_cmd_horizon{};
+  Trajectory predicted_trajectory{};
+  Float32MultiArrayStamped diagnostic{};
+  std::optional<MpcDebugTopicMessage> debug_msgs{};
 };
 
 /**
@@ -204,8 +243,7 @@ struct ResultWithReason
 class MPC
 {
 private:
-  rclcpp::Logger m_logger = rclcpp::get_logger("mpc_logger");  // ROS logger used for debug logging.
-  rclcpp::Clock::SharedPtr m_clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);  // ROS clock.
+  const LogWriter * m_writer{&no_log};  // Where the control writes its log.
 
   // Vehicle model used for MPC.
   std::shared_ptr<VehicleModelInterface> m_vehicle_model_ptr;
@@ -222,23 +260,33 @@ private:
   Butterworth2dFilter m_lpf_yaw_error;      // Low-pass filter for smoothing the heading error.
 
   double m_raw_steer_cmd_pprev = 0.0;  // Raw output computed two iterations ago.
-  double m_lateral_error_prev = 0.0;   // Previous lateral error for derivative calculation.
-  double m_yaw_error_prev = 0.0;       // Previous heading error for derivative calculation.
+  // Error derivatives of the latest cycle, published as debug values.
+  double m_dlat_before_lpf = 0.0;
+  double m_dyaw_before_lpf = 0.0;
+  double m_dlat = 0.0;
+  double m_dyaw = 0.0;
+
+  // Wall time the latest call of the solver took [ms].
+  double m_qp_solve_time_ms = 0.0;
+
+  double m_lateral_error_prev = 0.0;  // Previous lateral error for derivative calculation.
+  double m_yaw_error_prev = 0.0;      // Previous heading error for derivative calculation.
 
   bool m_is_forward_shift = true;  // Flag indicating if the shift is in the forward direction.
+  std::optional<double> m_prev_nearest_time{};    // Stabilized nearest trajectory time.
+  std::string m_reference_trajectory_frame_id{};  // Used to fill the header of output messages
 
-  rclcpp::Publisher<Trajectory>::SharedPtr m_debug_frenet_predicted_trajectory_pub;
-  rclcpp::Publisher<Trajectory>::SharedPtr m_debug_resampled_reference_trajectory_pub;
   /**
    * @brief Get variables for MPC calculation.
    * @param trajectory The reference trajectory.
    * @param current_steer The current steering report.
    * @param current_kinematics The current vehicle kinematics.
-   * @return A pair of a boolean flag indicating success and the MPC data.
+   * @param stamp The time of this control cycle.
+   * @return The MPC data on success, or the failure reason on error.
    */
-  std::pair<ResultWithReason, MPCData> getData(
+  tl::expected<MPCData, std::string> getData(
     const MPCTrajectory & trajectory, const SteeringReport & current_steer,
-    const Odometry & current_kinematics);
+    const Odometry & current_kinematics, const rclcpp::Time & stamp);
 
   /**
    * @brief Get the initial state for MPC.
@@ -252,9 +300,9 @@ private:
    * @param traj The reference trajectory to follow.
    * @param start_time The time where x0_orig is defined.
    * @param x0_orig The original initial state vector.
-   * @return A pair of a boolean flag indicating success and the updated state at delayed_time.
+   * @return The updated state at delayed_time on success, or the failure reason on error.
    */
-  std::pair<bool, VectorXd> updateStateForDelayCompensation(
+  tl::expected<VectorXd, std::string> updateStateForDelayCompensation(
     const MPCTrajectory & traj, const double & start_time, const VectorXd & x0_orig);
 
   /**
@@ -274,9 +322,9 @@ private:
    * @param prediction_dt The prediction time step.
    * @param [in] trajectory mpc reference trajectory
    * @param [in] current_velocity current ego velocity
-   * @return A pair of a boolean flag indicating success and the optimized input vector.
+   * @return The optimized input vector on success, or the failure reason on error.
    */
-  std::pair<ResultWithReason, VectorXd> executeOptimization(
+  tl::expected<VectorXd, std::string> executeOptimization(
     const MPCMatrix & mpc_matrix, const VectorXd & x0, const double prediction_dt,
     const MPCTrajectory & trajectory, const double current_velocity);
 
@@ -285,9 +333,9 @@ private:
    * @param start_time The start time for resampling.
    * @param prediction_dt The prediction time step.
    * @param input The input trajectory.
-   * @return A pair of a boolean flag indicating success and the resampled trajectory.
+   * @return The resampled trajectory on success, or the failure reason on error.
    */
-  std::pair<ResultWithReason, MPCTrajectory> resampleMPCTrajectoryByTime(
+  tl::expected<MPCTrajectory, std::string> resampleMPCTrajectoryByTime(
     const double start_time, const double prediction_dt, const MPCTrajectory & input) const;
 
   /**
@@ -392,27 +440,26 @@ private:
     const Odometry & current_kinematics) const;
 
   /**
+   * @brief Build the ego-nearest tracking info debug message.
+   * @param traj The current reference trajectory.
+   * @param self_pose The current ego pose.
+   * @param mpc_data The nearest-point related MPC data.
+   * @param nearest_idx Index of the nearest point in the trajectory.
+   * @param prev_idx Index of the previous point of the ego-nearest segment.
+   * @param next_idx Index of the next point of the ego-nearest segment.
+   * @return The built debug message.
+   */
+  Float32MultiArrayStamped buildNearestInfoMessage(
+    const MPCTrajectory & traj, const Pose & self_pose, const MPCData & mpc_data,
+    const size_t nearest_idx, const size_t prev_idx, const size_t next_idx) const;
+
+  /**
    * @brief calculate steering rate limit along with the target trajectory
    * @param reference_trajectory The reference trajectory.
    * @param current_velocity current velocity of ego.
    */
   VectorXd calcSteerRateLimitOnTrajectory(
     const MPCTrajectory & trajectory, const double current_velocity) const;
-
-  //!< @brief logging with warn and return false
-  template <typename... Args>
-  inline bool fail_warn_throttle(Args &&... args) const
-  {
-    RCLCPP_WARN_THROTTLE(m_logger, *m_clock, 3000, "%s", args...);
-    return false;
-  }
-
-  //!< @brief logging with warn
-  template <typename... Args>
-  inline void warn_throttle(Args &&... args) const
-  {
-    RCLCPP_WARN_THROTTLE(m_logger, *m_clock, 3000, "%s", args...);
-  }
 
 public:
   MPCTrajectory m_reference_trajectory;  // Reference trajectory to be followed.
@@ -437,25 +484,24 @@ public:
   bool m_use_delayed_initial_state =
     true;  // Flag to use x0_delayed as initial state for predicted trajectory
 
+  bool m_use_temporal_trajectory =
+    false;  // Flag to use temporal trajectory mode (true: use timestamps, false: spatial)
+
   bool m_publish_debug_trajectories = false;  // Flag to publish predicted trajectory and
                                               // resampled reference trajectory for debug purpose
-
-  //!< Constructor.
-  explicit MPC(rclcpp::Node & node);
 
   /**
    * @brief Calculate control command using the MPC algorithm.
    * @param current_steer Current steering report.
    * @param current_kinematics Current vehicle kinematics.
-   * @param ctrl_cmd Computed lateral control command.
-   * @param predicted_trajectory Predicted trajectory based on MPC result.
-   * @param diagnostic Diagnostic data for debugging purposes.
-   * @return True if the MPC calculation is successful, false otherwise.
+   * @param stamp Timestamp of this control cycle, applied to every message in the result.
+   * @return The MPC result, including success/failure status, the computed control command, the
+   * predicted trajectory, the control command horizon, and the diagnostic data for debugging
+   * purposes.
    */
-  ResultWithReason calculateMPC(
-    const SteeringReport & current_steer, const Odometry & current_kinematics, Lateral & ctrl_cmd,
-    Trajectory & predicted_trajectory, Float32MultiArrayStamped & diagnostic,
-    LateralHorizon & ctrl_cmd_horizon);
+  MpcResult calculateMPC(
+    const SteeringReport & current_steer, const Odometry & current_kinematics,
+    const builtin_interfaces::msg::Time & stamp);
 
   /**
    * @brief Set the reference trajectory to be followed.
@@ -525,16 +571,10 @@ public:
   inline bool hasQPSolver() const { return m_qpsolver_ptr != nullptr; }
 
   /**
-   * @brief Set the RCLCPP logger to be used for logging.
-   * @param logger The RCLCPP logger object.
+   * @brief Set where the control writes its log.
+   * @param writer The writer. It has to outlive this object.
    */
-  inline void setLogger(rclcpp::Logger logger) { m_logger = logger; }
-
-  /**
-   * @brief Set the RCLCPP clock to be used for time keeping.
-   * @param clock The shared pointer to the RCLCPP clock.
-   */
-  inline void setClock(rclcpp::Clock::SharedPtr clock) { m_clock = clock; }
+  inline void setLogWriter(const LogWriter & writer) { m_writer = &writer; }
 };  // class MPC
 }  // namespace autoware::motion::control::mpc_lateral_controller
 

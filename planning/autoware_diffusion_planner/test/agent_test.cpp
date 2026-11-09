@@ -15,111 +15,105 @@
 #include "agent_test.hpp"
 
 #include <autoware_utils/ros/uuid_helper.hpp>
+#include <autoware_utils_geometry/geometry.hpp>
+#include <autoware_utils_uuid/uuid_helper.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace autoware::diffusion_planner::test
 {
 
-TEST_F(AgentTest, AgentStateInitialization)
+namespace
 {
-  AgentState agent_state(tracked_object_);
+TrackedObject make_object(
+  const unique_identifier_msgs::msg::UUID & uuid, const double x, const double yaw, const double vx,
+  const double vy = 0.0)
+{
+  TrackedObject object;
+  object.object_id = uuid;
+  object.kinematics.pose_with_covariance.pose.position.x = x;
+  object.kinematics.pose_with_covariance.pose.orientation =
+    autoware_utils_geometry::create_quaternion_from_yaw(yaw);
+  object.kinematics.twist_with_covariance.twist.linear.x = vx;
+  object.kinematics.twist_with_covariance.twist.linear.y = vy;
+  object.shape.type = autoware_perception_msgs::msg::Shape::BOUNDING_BOX;
+  autoware_perception_msgs::msg::ObjectClassification classification;
+  classification.label = autoware_perception_msgs::msg::ObjectClassification::CAR;
+  classification.probability = 0.9;
+  object.classification.push_back(classification);
+  return object;
+}
+}  // namespace
 
-  EXPECT_FLOAT_EQ(agent_state.x(), 1.0);
-  EXPECT_FLOAT_EQ(agent_state.y(), 2.0);
-  EXPECT_FLOAT_EQ(agent_state.z(), 0.0);
-  EXPECT_FLOAT_EQ(agent_state.vx(), 3.0);
-  EXPECT_FLOAT_EQ(agent_state.vy(), 4.0);
-  EXPECT_FLOAT_EQ(agent_state.length(), 5.0);
-  EXPECT_FLOAT_EQ(agent_state.width(), 2.0);
+// Velocity features carry the signed body-frame twist rotated into the pose frame: a reversing
+// vehicle keeps its heading while its velocity points backward.
+TEST(AgentStateEncodingTest, ReversingVehicleVelocityOpposesHeading)
+{
+  const auto uuid = autoware_utils_uuid::generate_uuid();
+  const AgentState state(make_object(uuid, 0.0, 0.0, -2.0), rclcpp::Time(100, 0));
+
+  const auto array = state.as_array();
+  EXPECT_NEAR(array[2], 1.0, 1e-6);   // cos_yaw
+  EXPECT_NEAR(array[3], 0.0, 1e-6);   // sin_yaw
+  EXPECT_NEAR(array[4], -2.0, 1e-6);  // velocity_x
+  EXPECT_NEAR(array[5], 0.0, 1e-6);   // velocity_y
 }
 
-TEST_F(AgentTest, AgentStateTransformation)
+// The two heading re-expressions (yaw, +v) and (yaw + pi, -v) describe the same motion: velocity
+// features coincide while the heading features negate.
+TEST(AgentStateEncodingTest, FlippedReexpressionKeepsVelocityFeatures)
 {
-  AgentState agent_state(tracked_object_);
+  const auto uuid = autoware_utils_uuid::generate_uuid();
+  const double yaw = 0.7;
+  const AgentState forward(make_object(uuid, 0.0, yaw, 5.0, 1.0), rclcpp::Time(100, 0));
+  const AgentState flipped(make_object(uuid, 0.0, yaw + M_PI, -5.0, -1.0), rclcpp::Time(100, 0));
 
-  // Apply a simple transformation
-  Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
-  transform(0, 3) = 10.0;  // Translate x by 10
-  transform(1, 3) = 5.0;   // Translate y by 5
-
-  agent_state.apply_transform(transform);
-
-  EXPECT_FLOAT_EQ(agent_state.x(), 11.0);
-  EXPECT_FLOAT_EQ(agent_state.y(), 7.0);
+  const auto a = forward.as_array();
+  const auto b = flipped.as_array();
+  EXPECT_NEAR(a[2], -b[2], 1e-6);  // cos_yaw
+  EXPECT_NEAR(a[3], -b[3], 1e-6);  // sin_yaw
+  EXPECT_NEAR(a[4], b[4], 1e-6);   // velocity_x
+  EXPECT_NEAR(a[5], b[5], 1e-6);   // velocity_y
 }
 
-TEST_F(AgentTest, AgentHistoryInitialization)
+// An ingested heading flip is a tracker orientation correction: every buffered state is
+// re-expressed to the incoming convention, so the stored history holds one coherent heading.
+TEST(AgentHistoryFlipTest, FlipIngestReexpressesBufferedStates)
 {
-  AgentState agent_state(tracked_object_);
-  AgentHistory agent_history(agent_state, 0, 100.0, 10);
+  const auto uuid = autoware_utils_uuid::generate_uuid();
+  AgentHistory history(NEIGHBOR_HISTORY_BUFFER_SIZE);
+  history.update(make_object(uuid, 0.0, 0.0, 5.0), rclcpp::Time(100, 0));
+  history.update(make_object(uuid, 0.5, 0.0, 5.0), rclcpp::Time(100, 100000000));
+  // Flipped re-expression of the same motion arrives: heading rotated by pi, speed negated.
+  history.update(make_object(uuid, 1.0, M_PI, -5.0), rclcpp::Time(100, 200000000));
 
-  EXPECT_EQ(agent_history.length(), 10);
-  EXPECT_EQ(agent_history.label_id(), 0);
-  EXPECT_EQ(agent_history.object_id(), agent_state.object_id_);
-}
-
-TEST_F(AgentTest, AgentHistoryUpdate)
-{
-  AgentState agent_state(tracked_object_);
-  AgentHistory agent_history(agent_state, 0, 100.0, 10);
-
-  // Update with a new state
-  tracked_object_.kinematics.pose_with_covariance.pose.position.x = 2.0;
-  tracked_object_.kinematics.pose_with_covariance.pose.position.y = 3.0;
-  agent_history.update(101.0, tracked_object_);
-
-  EXPECT_FLOAT_EQ(agent_history.get_latest_state().x(), 2.0);
-  EXPECT_FLOAT_EQ(agent_history.get_latest_state().y(), 3.0);
-}
-
-TEST_F(AgentTest, AgentDataInitialization)
-{
-  AgentData agent_data(tracked_objects_, 5, 10);
-
-  EXPECT_EQ(agent_data.num_agent(), 1);
-  EXPECT_EQ(agent_data.time_length(), 10);
-  EXPECT_EQ(agent_data.size(), 10 * AgentState::dim());
-}
-
-TEST_F(AgentTest, AgentDataUpdateHistories)
-{
-  AgentData agent_data(tracked_objects_, 5, 10);
-
-  // Update with a new object
-  TrackedObject tracked_object_2;
-  tracked_object_2.object_id = autoware_utils::generate_uuid();
-  tracked_object_2.kinematics.pose_with_covariance.pose.position.x = 3.0;
-  tracked_object_2.kinematics.pose_with_covariance.pose.position.y = 4.0;
-  tracked_objects_.objects.push_back(tracked_object_2);
-  agent_data.update_histories(tracked_objects_);
-
-  EXPECT_EQ(agent_data.num_agent(), 2);
-}
-
-TEST_F(AgentTest, AgentDataTrimToClosestAgents)
-{
-  AgentData agent_data(tracked_objects_, 5, 10);
-
-  // Add more agents
-  for (int i = 0; i < 10; ++i) {
-    TrackedObject tracked_object_extra;
-    tracked_object_extra.object_id = autoware_utils::generate_uuid();
-    tracked_object_extra.kinematics.pose_with_covariance.pose.position.x = i * 10.0;
-    tracked_object_extra.kinematics.pose_with_covariance.pose.position.y = i * 10.0;
-    tracked_objects_.objects.push_back(tracked_object_extra);
+  const auto & states = history.states();
+  ASSERT_EQ(states.size(), 3u);
+  for (const auto & state : states) {
+    EXPECT_NEAR(state.pose(0, 0), -1.0, 1e-6);  // yaw = pi
+    EXPECT_NEAR(state.original_info.kinematics.twist_with_covariance.twist.linear.x, -5.0, 1e-6);
   }
-  agent_data.update_histories(tracked_objects_);
+  // Positions and timestamps are untouched by the re-expression.
+  EXPECT_NEAR(states[0].pose(0, 3), 0.0, 1e-6);
+  EXPECT_NEAR(states[1].pose(0, 3), 0.5, 1e-6);
+  EXPECT_EQ(states[0].timestamp, rclcpp::Time(100, 0));
+}
 
-  EXPECT_EQ(agent_data.num_agent(), 11);
+// A genuine reverse observation (no heading jump) leaves the buffered states as they are.
+TEST(AgentHistoryFlipTest, ReverseMotionWithoutFlipKeepsBufferedStates)
+{
+  const auto uuid = autoware_utils_uuid::generate_uuid();
+  AgentHistory history(NEIGHBOR_HISTORY_BUFFER_SIZE);
+  history.update(make_object(uuid, 0.0, 0.0, 5.0), rclcpp::Time(100, 0));
+  history.update(make_object(uuid, 0.4, 0.0, -0.5), rclcpp::Time(100, 100000000));
 
-  // Trim to 5 closest agents
-  Point ego_position;
-  ego_position.x = 0.0;
-  ego_position.y = 0.0;
-  agent_data.trim_to_k_closest_agents(ego_position);
-
-  EXPECT_EQ(agent_data.num_agent(), 5);
+  const auto & states = history.states();
+  ASSERT_EQ(states.size(), 2u);
+  EXPECT_NEAR(states[0].pose(0, 0), 1.0, 1e-6);  // yaw = 0
+  EXPECT_NEAR(states[0].original_info.kinematics.twist_with_covariance.twist.linear.x, 5.0, 1e-6);
+  EXPECT_NEAR(states[1].original_info.kinematics.twist_with_covariance.twist.linear.x, -0.5, 1e-6);
 }
 
 }  // namespace autoware::diffusion_planner::test

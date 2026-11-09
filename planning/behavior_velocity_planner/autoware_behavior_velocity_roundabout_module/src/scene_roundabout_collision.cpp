@@ -17,9 +17,10 @@
 #include <autoware/behavior_velocity_intersection_module/util.hpp>
 #include <autoware/behavior_velocity_planner_common/utilization/boost_geometry_helper.hpp>  // for toGeomPoly
 #include <autoware/behavior_velocity_planner_common/utilization/trajectory_utils.hpp>  // for smoothPath
+#include <autoware/lanelet2_utils/conversion.hpp>
+#include <autoware/lanelet2_utils/geometry.hpp>
 #include <autoware/motion_utils/trajectory/trajectory.hpp>
 #include <autoware/object_recognition_utils/predicted_path_utils.hpp>
-#include <autoware_lanelet2_extension/utility/utilities.hpp>
 #include <autoware_utils/geometry/boost_polygon_utils.hpp>  // for toPolygon2d
 #include <autoware_utils/geometry/geometry.hpp>
 #include <magic_enum.hpp>
@@ -30,6 +31,7 @@
 #include <boost/geometry/algorithms/within.hpp>
 
 #include <fmt/format.h>
+#include <lanelet2_core/geometry/Lanelet.h>
 #include <lanelet2_core/geometry/Polygon.h>
 
 #include <algorithm>
@@ -140,9 +142,14 @@ void RoundaboutModule::updateObjectInfoManagerCollision(
   }
 
   const double passing_time = time_distance_array.back().first;
-  const auto & concat_lanelets = lanelet::utils::combineLaneletsShape(path_lanelets.all);
-  const auto closest_arc_coords =
-    lanelet::utils::getArcCoordinates({concat_lanelets}, planner_data_->current_odometry->pose);
+  const auto & concat_lanelets_opt =
+    autoware::experimental::lanelet2_utils::combine_lanelets_shape(path_lanelets.all);
+  if (!concat_lanelets_opt.has_value()) {
+    return;
+  }
+  const auto & concat_lanelets = concat_lanelets_opt.value();
+  const auto closest_arc_coords = autoware::experimental::lanelet2_utils::get_arc_coordinates(
+    {concat_lanelets}, planner_data_->current_odometry->pose);
   const auto & ego_lane = path_lanelets.ego_or_entry2exit;
   debug_data_.ego_lane = ego_lane.polygon3d();
   const auto ego_poly = ego_lane.polygon2d().basicPolygon();
@@ -203,7 +210,8 @@ void RoundaboutModule::updateObjectInfoManagerCollision(
         continue;
       }
       cutPredictPathWithinDuration(
-        planner_data_->predicted_objects->header.stamp, passing_time, &predicted_path);
+        planner_data_->predicted_objects->header.stamp, passing_time + collision_start_margin_time,
+        &predicted_path);
       if (predicted_path.path.size() < 2) {
         continue;
       }
@@ -251,12 +259,14 @@ void RoundaboutModule::updateObjectInfoManagerCollision(
       const double ego_end_arc_length = std::min(
         closest_arc_coords.length + ego_end_itr->second +
           planner_data_->vehicle_info_.max_longitudinal_offset_m,
-        lanelet::utils::getLaneletLength2d(concat_lanelets));
-      const auto trimmed_ego_polygon = lanelet::utils::getPolygonFromArcLength(
-        {concat_lanelets}, ego_start_arc_length, ego_end_arc_length);
-      if (trimmed_ego_polygon.empty()) {
+        lanelet::geometry::length2d(concat_lanelets));
+      const auto trimmed_ego_polygon_opt =
+        autoware::experimental::lanelet2_utils::get_polygon_from_arc_length(
+          {concat_lanelets}, ego_start_arc_length, ego_end_arc_length);
+      if (!trimmed_ego_polygon_opt.has_value()) {
         continue;
       }
+      const auto & trimmed_ego_polygon = trimmed_ego_polygon_opt.value();
       Polygon2d polygon{};
       for (const auto & p : trimmed_ego_polygon) {
         polygon.outer().emplace_back(p.x(), p.y());
@@ -603,10 +613,11 @@ std::optional<size_t> RoundaboutModule::checkAngleForTargetLanelets(
 
   for (unsigned i = 0; i < target_lanelets.size(); ++i) {
     const auto & ll = target_lanelets.at(i);
-    if (!lanelet::utils::isInLanelet(pose, ll, dist_margin)) {
+    if (!autoware::experimental::lanelet2_utils::is_in_lanelet(pose, ll, dist_margin)) {
       continue;
     }
-    const double ll_angle = lanelet::utils::getLaneletAngle(ll, pose.position);
+    const double ll_angle = autoware::experimental::lanelet2_utils::get_lanelet_angle(
+      ll, autoware::experimental::lanelet2_utils::from_ros(pose.position).basicPoint());
     const double pose_angle = tf2::getYaw(pose.orientation);
     const double angle_diff = autoware_utils::normalize_radian(ll_angle - pose_angle, -M_PI);
     if (std::fabs(angle_diff) < detection_area_angle_thr) {

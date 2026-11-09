@@ -109,13 +109,15 @@ public:
 
   bool isAbortState() const override;
 
-  bool isLaneChangeRequired() override;
+  std::optional<std::string> isLaneChangeRequired() final;
 
   bool isStoppedAtRedTrafficLight() const override;
 
   bool is_near_regulatory_element() const final;
 
   TurnSignalInfo get_current_turn_signal_info() const final;
+
+  bool hasMissedLaneChangePath() const override;
 
 protected:
   lanelet::ConstLanelets get_lane_change_lanes(const lanelet::ConstLanelets & current_lanes) const;
@@ -193,6 +195,14 @@ protected:
   }
 
   void update_dist_from_intersection();
+
+  /**
+   * @brief Check whether the ego vehicle is currently located in either the
+   *        current lanes or the target lanes used for lane change planning.
+   *
+   * @return true   ego vehicle is on one of the current or target lanelets.
+   */
+  bool is_ego_in_current_or_target_lanes() const final;
 
   std::vector<PathPointWithLaneId> path_after_intersection_;
   double stop_time_{0.0};

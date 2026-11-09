@@ -39,9 +39,14 @@
 namespace autoware::diagnostic_graph_aggregator
 {
 
-ConfigLoader::ConfigLoader(std::shared_ptr<Logger> logger)
+ConfigLoader::ConfigLoader(std::shared_ptr<Logger> logger) : ConfigLoader(logger, nullptr)
+{
+}
+
+ConfigLoader::ConfigLoader(std::shared_ptr<Logger> logger, std::shared_ptr<VariablesMap> variables)
 {
   logger_ = logger ? logger : std::make_shared<DummyLogger>();
+  variables_ = variables;
 }
 
 ConfigLoader::~ConfigLoader()
@@ -50,7 +55,13 @@ ConfigLoader::~ConfigLoader()
 
 GraphData ConfigLoader::Load(const std::string & path, std::shared_ptr<Logger> logger)
 {
-  ConfigLoader loader(logger);
+  return Load(path, logger, nullptr);
+}
+
+GraphData ConfigLoader::Load(
+  const std::string & path, std::shared_ptr<Logger> logger, std::shared_ptr<VariablesMap> variables)
+{
+  ConfigLoader loader(logger, variables);
   loader.load(path);
   return loader.take();
 }
@@ -109,7 +120,8 @@ FileData * ConfigLoader::load_file(const FileContext & context, const std::strin
   result->original_path = path;
   result->resolved_path = resolved_path;
   result->yaml = ConfigYaml::LoadFile(result->resolved_path);
-  result->files = load_files(FileContext{resolved_path, context.visited}, result->yaml);
+  result->files =
+    load_files(FileContext{resolved_path, context.visited, context.variables}, result->yaml);
   return result;
 }
 
@@ -134,7 +146,7 @@ BaseUnit * ConfigLoader::load_diag(ConfigYaml yaml, const std::string & name)
 void ConfigLoader::load_file_tree(const std::string & path)
 {
   const auto visited = std::make_shared<std::unordered_set<std::string>>();
-  root_file_ = load_file(FileContext{"ROOT_FILE", visited}, path);
+  root_file_ = load_file(FileContext{"ROOT_FILE", visited, variables_}, path);
 }
 
 void ConfigLoader::make_node_units()
@@ -196,7 +208,7 @@ void ConfigLoader::resolve_links()
   for (const auto & node : nodes_) {
     const auto path = node->path();
     if (!path.empty()) {
-      const auto [iter, success] = paths.insert(std::make_pair(path, node.get()));
+      const auto [iter, success] = paths.emplace(path, node.get());
       if (!success) {
         throw PathConflict(path);
       }
@@ -205,7 +217,7 @@ void ConfigLoader::resolve_links()
   for (const auto & link : links_) {
     const auto path = link->path();
     if (!path.empty()) {
-      const auto [iter, success] = paths.insert(std::make_pair(path, link.get()));
+      const auto [iter, success] = paths.emplace(path, link.get());
       if (!success) {
         throw PathConflict(path);
       }
@@ -359,13 +371,24 @@ void ConfigLoader::apply_remove_edits()
     }
   }
 
-  // Mark target nodes to be removed.
+  // List target nodes to be removed.
   std::unordered_set<BaseUnit *> remove_nodes;
   for (auto & node : raws(nodes_)) {
     const auto path = node->path();
     if (!path.empty() && remove_paths.at(path)) {
       remove_nodes.insert(node);
     }
+  }
+
+  // Remove diags used by the target nodes.
+  {
+    std::unordered_set<BaseUnit *> child_units;
+    for (const auto & node : remove_nodes) {
+      for (const auto & child : node->child_units()) {
+        child_units.insert(child);
+      }
+    }
+    diags_ = filter(std::move(diags_), child_units);
   }
 
   // Remove ports used by the target nodes.
@@ -408,15 +431,6 @@ void ConfigLoader::validate()
   for (const auto & node : raws(nodes_)) units.insert(node);
   for (const auto & diag : raws(diags_)) units.insert(diag);
 
-  int dead_links = 0;
-  for (const auto & port : ports_) {
-    for (const auto & unit : port->iterate()) {
-      if (!units.count(unit)) {
-        ++dead_links;
-      }
-    }
-  }
-
   std::unordered_map<BaseUnit *, int> unit_used;
   for (const auto & port : ports_) {
     for (const auto & unit : port->iterate()) {
@@ -431,25 +445,64 @@ void ConfigLoader::validate()
     }
   }
 
+  int dead_links = 0;
+  for (const auto & port : ports_) {
+    for (const auto & unit : port->iterate()) {
+      if (!units.count(unit)) {
+        ++dead_links;
+      }
+    }
+  }
+
+  std::vector<LinkPort *> dead_ports;
+  for (const auto & port : raws(ports_)) {
+    if (port_used.count(port) == 0) {
+      dead_ports.push_back(port);
+    }
+  }
+
+  std::vector<DiagUnit *> dead_diags;
+  for (const auto & diag : raws(diags_)) {
+    if (unit_used.count(diag) == 0) {
+      dead_diags.push_back(diag);
+    }
+  }
+
+  std::vector<NodeUnit *> root_nodes;
+  for (const auto & node : raws(nodes_)) {
+    if (unit_used.count(node) == 0) {
+      root_nodes.push_back(node);
+    }
+  }
+
   std::ostringstream ss;
   ss << "==================== validate ====================" << std::endl;
   ss << "temps.size: " << temps_.size() << std::endl;
   ss << "links.size: " << links_.size() << std::endl;
   ss << "Dead links: " << dead_links << std::endl;
-  ss << "Unused diags: " << std::endl;
-  for (const auto & diag : raws(diags_)) {
-    if (unit_used.count(diag) == 0) {
-      ss << " - " << diag->name() << std::endl;
-    }
+
+  ss << "Dead ports: " << std::endl;
+  for (const auto & port : dead_ports) {
+    ss << " - " << port << std::endl;
   }
-  ss << "Unused ports: " << std::endl;
-  for (const auto & port : raws(ports_)) {
-    if (port_used.count(port) == 0) {
-      ss << " - " << port << std::endl;
-    }
+
+  ss << "Dead diags: " << std::endl;
+  for (const auto & diag : dead_diags) {
+    ss << " - " << diag->name() << std::endl;
+  }
+
+  ss << "Root nodes: " << std::endl;
+  for (const auto & node : root_nodes) {
+    ss << " - " << node->path() << std::endl;
   }
   ss << "===================================================" << std::endl;
   logger_->debug(ss.str());
+
+  if (temps_.size() != 0) throw ValidationError("temp units are not empty");
+  if (links_.size() != 0) throw ValidationError("link units are not empty");
+  if (dead_links != 0) throw ValidationError("dead links are found");
+  if (dead_ports.size() != 0) throw ValidationError("dead ports are found");
+  if (dead_diags.size() != 0) throw ValidationError("dead diags are found");
 }
 
 }  // namespace autoware::diagnostic_graph_aggregator

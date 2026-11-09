@@ -14,7 +14,7 @@
 
 #include "autoware/cuda_pointcloud_preprocessor/cuda_concatenate_data/cuda_concatenate_and_time_sync_node.hpp"
 
-#include "autoware/cuda_pointcloud_preprocessor/cuda_concatenate_data/cuda_cloud_collector.hpp"
+#include "autoware/cuda_pointcloud_preprocessor/cuda_concatenate_data/cuda_combine_cloud_handler.hpp"
 #include "autoware/cuda_pointcloud_preprocessor/cuda_concatenate_data/cuda_traits.hpp"
 #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
 
@@ -45,7 +45,7 @@ void PointCloudConcatenateDataSynchronizerComponentTemplated<
     auto publisher =
       std::make_shared<cuda_blackboard::CudaBlackboardPublisher<cuda_blackboard::CudaPointCloud2>>(
         *this, new_topic);
-    topic_to_transformed_cloud_publisher_map_.insert({topic, publisher});
+    topic_to_transformed_cloud_publisher_map_.emplace(topic, publisher);
   }
 
   for (const std::string & topic : params_.input_topics) {
@@ -55,7 +55,7 @@ void PointCloudConcatenateDataSynchronizerComponentTemplated<
 
     auto pointcloud_sub =
       std::make_shared<cuda_blackboard::CudaBlackboardSubscriber<cuda_blackboard::CudaPointCloud2>>(
-        *this, topic, false, callback);
+        *this, topic, callback, concatenator_->combine_cloud_handler().stream(topic));
     pointcloud_subs_.push_back(pointcloud_sub);
   }
 

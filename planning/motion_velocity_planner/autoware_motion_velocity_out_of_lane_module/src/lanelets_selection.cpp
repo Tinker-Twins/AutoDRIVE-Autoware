@@ -16,6 +16,7 @@
 
 #include "types.hpp"
 
+#include <autoware/lanelet2_utils/topology.hpp>
 #include <autoware/motion_utils/trajectory/trajectory.hpp>
 #include <autoware_utils/geometry/boost_geometry.hpp>
 #include <autoware_utils/geometry/geometry.hpp>
@@ -30,9 +31,12 @@
 #include <lanelet2_core/LaneletMap.h>
 #include <lanelet2_core/geometry/BoundingBox.h>
 #include <lanelet2_core/primitives/BoundingBox.h>
+#include <lanelet2_core/utility/Utilities.h>
 #include <lanelet2_routing/RoutingGraph.h>
 
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <vector>
 
 namespace autoware::motion_velocity_planner::out_of_lane
@@ -71,8 +75,18 @@ lanelet::ConstLanelets calculate_ignored_lanelets(
 {
   lanelet::ConstLanelets ignored_lanelets;
   // ignore lanelets directly preceding a trajectory lanelet
+  constexpr auto ignore_distance = 10.0;
   for (const auto & trajectory_lanelet : trajectory_lanelets) {
-    for (const auto & ll : route_handler.getPreviousLanelets(trajectory_lanelet)) {
+    const auto succeeding_sequences =
+      autoware::experimental::lanelet2_utils::get_succeeding_lanelet_sequences(
+        trajectory_lanelet, route_handler.getRoutingGraphPtr(), ignore_distance);
+    auto ignored_sequences =
+      route_handler.getPrecedingLaneletSequence(trajectory_lanelet, ignore_distance);
+    ignored_sequences.insert(
+      ignored_sequences.end(), std::make_move_iterator(succeeding_sequences.begin()),
+      std::make_move_iterator(succeeding_sequences.end()));
+    ignored_sequences.push_back(route_handler.getNextLanelets(trajectory_lanelet));
+    for (const auto & ll : lanelet::utils::concatenate(ignored_sequences)) {
       const auto is_trajectory_lanelet = contains_lanelet(trajectory_lanelets, ll.id());
       if (!is_trajectory_lanelet) ignored_lanelets.push_back(ll);
     }
@@ -135,8 +149,8 @@ void calculate_out_lanelet_rtree(
   const auto max_ego_footprint_offset = std::max({
     params.front_offset + params.extra_front_offset,
     params.left_offset + params.extra_left_offset,
-    params.right_offset + params.extra_right_offset,
-    params.rear_offset + params.extra_rear_offset,
+    std::abs(params.right_offset) + params.extra_right_offset,
+    std::abs(params.rear_offset) + params.extra_rear_offset,
   });
   autoware_utils::MultiPolygon2d trajectory_footprints;
   const boost::geometry::strategy::buffer::distance_symmetric<double> distance_strategy(

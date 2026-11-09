@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 project(autoware_pointcloud_preprocessor)
 
 find_package(autoware_cmake REQUIRED)
+find_package(autoware_agnocast_wrapper REQUIRED)
 autoware_package()
 
 # Suppress CGAL warning
@@ -47,7 +48,10 @@ ament_target_dependencies(pointcloud_preprocessor_filter_base
   pcl_ros
   autoware_point_types
   managed_transform_buffer
+  autoware_agnocast_wrapper
 )
+
+autoware_agnocast_wrapper_setup(pointcloud_preprocessor_filter_base)
 
 add_library(faster_voxel_grid_downsample_filter SHARED
   src/downsample_filter/faster_voxel_grid_downsample_filter.cpp
@@ -65,18 +69,46 @@ ament_target_dependencies(faster_voxel_grid_downsample_filter
   sensor_msgs
 )
 
-add_library(concatenate_data SHARED
-  src/concatenate_data/combine_cloud_handler_base.cpp
+# ROS-runtime-free core (no rclcpp/tf/pcl_ros). Links message targets directly to keep it that way.
+add_library(concatenate_core SHARED
   src/concatenate_data/combine_cloud_handler.cpp
-  src/concatenate_data/cloud_collector.cpp
-  src/concatenate_data/collector_matching_strategy.cpp
+  src/concatenate_data/combine_cloud_handler_base.cpp
+  src/concatenate_data/concatenation_diagnostics.cpp
+  src/concatenate_data/cloud_concatenator.cpp
+  src/concatenate_data/matching_policy.cpp
+)
+target_include_directories(concatenate_core PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>"
+)
+# Header-only dependencies (tf2 is used for LinearMath only).
+target_include_directories(concatenate_core SYSTEM PUBLIC
+  ${autoware_utils_INCLUDE_DIRS}
+  ${autoware_point_types_INCLUDE_DIRS}
+  ${point_cloud_msg_wrapper_INCLUDE_DIRS}
+  ${tf2_INCLUDE_DIRS}
+)
+target_link_libraries(concatenate_core PUBLIC
+  ${sensor_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${autoware_sensing_msgs_TARGETS}
+  ${builtin_interfaces_TARGETS}
+  ${diagnostic_msgs_TARGETS}
+)
+
+add_library(concatenate_data SHARED
   src/concatenate_data/concatenate_pointclouds.cpp
 )
+target_link_libraries(concatenate_data concatenate_core)
 
 target_include_directories(concatenate_data PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>"
 )
+
+# concatenate_data uses utils::is_data_layout_compatible_* from filter_base
+target_link_libraries(concatenate_data pointcloud_preprocessor_filter_base)
 
 ament_target_dependencies(concatenate_data
   SYSTEM
@@ -105,6 +137,7 @@ ament_auto_add_library(pointcloud_preprocessor_filter SHARED
   src/outlier_filter/voxel_grid_outlier_filter_node.cpp
   src/outlier_filter/polar_voxel_outlier_filter_node.cpp
   src/outlier_filter/dual_return_outlier_filter_node.cpp
+  src/outlier_filter/polar_voxel_noise_filter_node.cpp
   src/passthrough_filter/passthrough_filter_node.cpp
   src/passthrough_filter/passthrough_filter_uint16_node.cpp
   src/passthrough_filter/passthrough_uint16.cpp
@@ -112,7 +145,12 @@ ament_auto_add_library(pointcloud_preprocessor_filter SHARED
   src/vector_map_filter/lanelet2_map_filter_node.cpp
   src/distortion_corrector/distortion_corrector.cpp
   src/distortion_corrector/distortion_corrector_node.cpp
+  src/blockage_diag/blockage_detection.cpp
+  src/blockage_diag/blockage_diag.cpp
   src/blockage_diag/blockage_diag_node.cpp
+  src/blockage_diag/dust_detection.cpp
+  src/blockage_diag/multi_frame_detection_aggregator.cpp
+  src/blockage_diag/pointcloud2_to_depth_image.cpp
   src/polygon_remover/polygon_remover.cpp
   src/vector_map_filter/vector_map_inside_area_filter_node.cpp
   src/utility/geometry.cpp
@@ -131,6 +169,14 @@ target_link_libraries(pointcloud_preprocessor_filter
   ${tf2_sensor_msgs_LIBRARIES}
 )
 
+target_include_directories(pointcloud_preprocessor_filter PRIVATE
+  ${agnocastlib_INCLUDE_DIRS}
+  ${autoware_agnocast_wrapper_INCLUDE_DIRS}
+)
+ament_target_dependencies(pointcloud_preprocessor_filter
+  autoware_agnocast_wrapper
+)
+
 # ========== Time synchronizer ==========
 rclcpp_components_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::PointCloudDataSynchronizerComponent"
@@ -147,15 +193,21 @@ rclcpp_components_register_node(pointcloud_preprocessor_filter
   EXECUTABLE concatenate_and_time_sync_node)
 
 # ========== CropBox ==========
-rclcpp_components_register_node(pointcloud_preprocessor_filter
+autoware_agnocast_wrapper_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::CropBoxFilterComponent"
-  EXECUTABLE crop_box_filter_node)
+  EXECUTABLE crop_box_filter_node
+  AGNOCAST_EXECUTOR AgnocastOnlyCallbackIsolatedExecutor
+  ROS2_EXECUTOR SingleThreadedExecutor
+)
 
 # ========== Down Sampler Filter ==========
 # -- Voxel Grid Downsample Filter --
-rclcpp_components_register_node(pointcloud_preprocessor_filter
+autoware_agnocast_wrapper_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::VoxelGridDownsampleFilterComponent"
-  EXECUTABLE voxel_grid_downsample_filter_node)
+  EXECUTABLE voxel_grid_downsample_filter_node
+  AGNOCAST_EXECUTOR AgnocastOnlyCallbackIsolatedExecutor
+  ROS2_EXECUTOR SingleThreadedExecutor
+)
 
 # -- Pickup Based Voxel Grid Downsample Filter --
 rclcpp_components_register_node(pointcloud_preprocessor_filter
@@ -163,9 +215,12 @@ rclcpp_components_register_node(pointcloud_preprocessor_filter
   EXECUTABLE pickup_based_voxel_grid_downsample_filter_node)
 
 # -- Random Downsample Filter --
-rclcpp_components_register_node(pointcloud_preprocessor_filter
+autoware_agnocast_wrapper_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::RandomDownsampleFilterComponent"
-  EXECUTABLE random_downsample_filter_node)
+  EXECUTABLE random_downsample_filter_node
+  AGNOCAST_EXECUTOR AgnocastOnlyCallbackIsolatedExecutor
+  ROS2_EXECUTOR SingleThreadedExecutor
+)
 
 rclcpp_components_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::ApproximateDownsampleFilterComponent"
@@ -183,9 +238,17 @@ rclcpp_components_register_node(pointcloud_preprocessor_filter
   EXECUTABLE voxel_grid_outlier_filter_node)
 
 # -- Polar Voxel Outlier Filter --
-rclcpp_components_register_node(pointcloud_preprocessor_filter
+autoware_agnocast_wrapper_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::PolarVoxelOutlierFilterComponent"
-  EXECUTABLE polar_voxel_outlier_filter_node)
+  EXECUTABLE polar_voxel_outlier_filter_node
+  AGNOCAST_EXECUTOR AgnocastOnlyCallbackIsolatedExecutor
+  ROS2_EXECUTOR SingleThreadedExecutor
+)
+
+# -- Polar Voxel Noise Filter --
+rclcpp_components_register_node(pointcloud_preprocessor_filter
+  PLUGIN "autoware::pointcloud_preprocessor::PolarVoxelNoiseFilterComponent"
+  EXECUTABLE polar_voxel_noise_filter_node)
 
 # -- Radius Search 2D Outlier Filter --
 rclcpp_components_register_node(pointcloud_preprocessor_filter
@@ -224,9 +287,12 @@ rclcpp_components_register_node(pointcloud_preprocessor_filter
   EXECUTABLE distortion_corrector_node)
 
 # ========== Blockage Diagnostics ===========
-rclcpp_components_register_node(pointcloud_preprocessor_filter
+autoware_agnocast_wrapper_register_node(pointcloud_preprocessor_filter
   PLUGIN "autoware::pointcloud_preprocessor::BlockageDiagComponent"
-  EXECUTABLE blockage_diag_node)
+  EXECUTABLE blockage_diag_node
+  AGNOCAST_EXECUTOR AgnocastOnlyCallbackIsolatedExecutor
+  ROS2_EXECUTOR SingleThreadedExecutor
+)
 
 # ========== PolygonRemover ==========
 rclcpp_components_register_node(pointcloud_preprocessor_filter
@@ -267,7 +333,7 @@ install(
 )
 
 install(
-  TARGETS concatenate_data EXPORT export_${PROJECT_NAME}
+  TARGETS concatenate_core concatenate_data EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
@@ -279,6 +345,18 @@ install(
 )
 
 ament_export_targets(export_${PROJECT_NAME})
+
+# Off by default so release builds don't pay for it: enable with -DBUILD_EXAMPLES=ON.
+option(BUILD_EXAMPLES "Build the examples for this package" OFF)
+
+if(BUILD_EXAMPLES)
+  # Shows the core concatenating clouds with no node and no executor. Links concatenate_core only,
+  # so a stray rclcpp dependency creeping back into the core breaks this build.
+  add_executable(concatenate_without_ros_node
+    examples/concatenate_without_ros_node.cpp
+  )
+  target_link_libraries(concatenate_without_ros_node concatenate_core)
+endif()
 
 ament_auto_package(INSTALL_TO_SHARE
   launch
@@ -299,6 +377,13 @@ if(BUILD_TESTING)
     test/test_distortion_corrector_node.cpp
   )
 
+  # Black-box characterization test used as a refactoring safety net for the
+  # distortion_corrector module. See the comment at the top of the test for details.
+  ament_add_gtest(test_distortion_corrector_node_characterization
+    test/test_distortion_corrector_node_characterization.cpp
+    TIMEOUT 180
+  )
+
   ament_add_gtest(test_concatenate_node_unit
     test/test_concatenate_node_unit.cpp
   )
@@ -311,20 +396,90 @@ if(BUILD_TESTING)
     test/test_concatenation_info.cpp
   )
 
-  ament_add_gtest(test_polar_voxel_outlier_filter_node
-    test/test_polar_voxel_outlier_filter_node.cpp
+  ament_add_gtest(test_matching_policy
+    test/test_matching_policy.cpp
+  )
+
+  ament_add_gtest(test_concatenation_diagnostics
+    test/test_concatenation_diagnostics.cpp
+  )
+
+  ament_add_gtest(test_cloud_concatenator
+    test/test_cloud_concatenator.cpp
+  )
+
+  ament_add_gtest(test_polar_voxel_noise_filter_node
+    test/test_polar_voxel_noise_filter_node.cpp
+  )
+
+  ament_add_gtest(test_blockage_diag
+    test/blockage_diag/test_blockage_diag.cpp
+  )
+
+  if(NOT "$ENV{ENABLE_AGNOCAST}" STREQUAL "1")
+    ament_add_gtest(test_polar_voxel_outlier_filter_node
+      test/test_polar_voxel_outlier_filter_node.cpp
+    )
+    target_link_libraries(test_polar_voxel_outlier_filter_node pointcloud_preprocessor_filter)
+
+    ament_add_gtest(test_ring_outlier_filter_node
+      test/test_ring_outlier_filter_node.cpp
+    )
+    target_link_libraries(test_ring_outlier_filter_node pointcloud_preprocessor_filter)
+
+    ament_add_gtest(test_blockage_diag_node
+      test/blockage_diag/test_blockage_diag_node.cpp
+    )
+    target_link_libraries(test_blockage_diag_node pointcloud_preprocessor_filter)
+  endif()
+
+  ament_add_gtest(test_pointcloud2_to_depth_image
+    test/blockage_diag/test_pointcloud2_to_depth_image.cpp
+  )
+
+  ament_add_gtest(test_blockage_detection
+    test/blockage_diag/test_blockage_detection.cpp
+  )
+
+  ament_add_gtest(test_dust_detection
+    test/blockage_diag/test_dust_detection.cpp
+  )
+
+  ament_add_gtest(test_multi_frame_detection_aggregator
+    test/blockage_diag/test_multi_frame_detection_aggregator.cpp
   )
 
   target_link_libraries(test_utilities pointcloud_preprocessor_filter)
   target_link_libraries(test_distortion_corrector_node pointcloud_preprocessor_filter)
+  target_link_libraries(test_distortion_corrector_node_characterization pointcloud_preprocessor_filter)
+  ament_target_dependencies(test_distortion_corrector_node_characterization rclcpp_components tf2_ros)
   target_link_libraries(test_concatenate_node_unit pointcloud_preprocessor_filter)
   target_link_libraries(test_pickup_based_voxel_grid_downsample_filter_node pointcloud_preprocessor_filter)
   target_link_libraries(test_concatenation_info concatenate_data)
-  target_link_libraries(test_polar_voxel_outlier_filter_node pointcloud_preprocessor_filter)
+  target_link_libraries(test_matching_policy concatenate_core)
+  target_link_libraries(test_concatenation_diagnostics concatenate_core)
+  target_link_libraries(test_cloud_concatenator concatenate_core)
+  target_link_libraries(test_polar_voxel_noise_filter_node pointcloud_preprocessor_filter)
+  target_link_libraries(test_blockage_diag pointcloud_preprocessor_filter)
+  target_link_libraries(test_pointcloud2_to_depth_image pointcloud_preprocessor_filter)
+  target_link_libraries(test_blockage_detection pointcloud_preprocessor_filter)
+  target_link_libraries(test_dust_detection pointcloud_preprocessor_filter)
+  target_link_libraries(test_multi_frame_detection_aggregator pointcloud_preprocessor_filter)
 
   add_ros_test(
     test/test_concatenate_node_component.py
     TIMEOUT "50"
   )
+
+  # Black-box characterization test used as a refactoring safety net for the
+  # concatenate_data module. See the comment at the top of the test for details.
+  ament_add_gtest(test_concatenate_node_characterization
+    test/test_concatenate_node_characterization.cpp
+    TIMEOUT 180
+  )
+  find_package(rosgraph_msgs REQUIRED)
+  target_link_libraries(test_concatenate_node_characterization pointcloud_preprocessor_filter)
+  ament_target_dependencies(
+    test_concatenate_node_characterization rclcpp_components rosgraph_msgs tf2_ros)
 
 endif()

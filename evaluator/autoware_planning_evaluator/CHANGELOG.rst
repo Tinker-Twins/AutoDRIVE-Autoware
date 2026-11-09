@@ -2,6 +2,156 @@
 Changelog for package autoware_planning_evaluator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.53.0 (2026-09-29)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.53.0-changelog
+* fix(design): align the evaluator node designs with the packages they describe (`#13341 <https://github.com/autowarefoundation/autoware_universe/issues/13341>`_)
+  The fixed-name ports of the evaluation adapters, the online perception
+  evaluator and the metric converter are pinned with global:, which keeps them
+  out of the design graph: link_manager skips any connection whose target is a
+  global input port and the exporter emits no remap. remap_target: keeps the same
+  topic and service names while letting the ports take part in the graph.
+  /diagnostics stays global:.
+  ControlEvaluator names a plugin class in the wrong namespace, publishes
+  tier4_metric_msgs/MetricArray rather than the non-existent
+  autoware_control_msgs/ControlEvaluation, and subscribes to eleven planning
+  factor topics under /planning/planning_factors, two of which were missing.
+  PlanningEvaluator publishes the same metric type.
+  The evaluation adapter nodes are components with no executable of their own.
+* fix(autoware_planning_evaluator): fix out-of-bounds read in calc_lookahead_trajectory_distance (`#13272 <https://github.com/autowarefoundation/autoware_universe/issues/13272>`_)
+* fix(evaluator): declare the dependencies these packages use (`#13218 <https://github.com/autowarefoundation/autoware_universe/issues/13218>`_)
+  Six packages use headers or symbols of packages that they never declare. Add the 26 missing entries: 25 <depend> and 1 <test_depend>.
+  A per-package sweep of the first commit found four more missing entries.
+  autoware_kinematic_evaluator and autoware_localization_evaluator call find_package(ament_cmake_ros REQUIRED) under BUILD_TESTING and declare it nowhere. Both get <test_depend>ament_cmake_ros</test_depend>.
+  autoware_planning_evaluator uses lanelet::ConstLanelet in the library code, and the header arrives only through autoware_lanelet2_utils. It gets <depend>lanelet2_core</depend>. Its test loads two parameter files from the share directory of autoware_test_utils, so it gets <test_depend>autoware_test_utils</test_depend>.
+* refactor(evaluator): move node design files into each package (`#13099 <https://github.com/autowarefoundation/autoware_universe/issues/13099>`_)
+  Co-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>
+* fix(autoware_planning_evaluator): use Newest polling policy for route/vector_map (`#13055 <https://github.com/autowarefoundation/autoware_universe/issues/13055>`_)
+* refactor(autoware_planning_evaluator): migrate to polling:: API (`#13035 <https://github.com/autowarefoundation/autoware_universe/issues/13035>`_)
+* feat(planning_evaluator): apply `agnocast_wrapper::Node` to `planning_evaluator` (`#12966 <https://github.com/autowarefoundation/autoware_universe/issues/12966>`_)
+  * apply agnocast_wrapper::Node
+  * fix
+  * use agnocast_wrapper tf2
+  * refactor(autoware_planning_evaluator): minimize diff from origin/main
+  - Restore the plain '// ROS subscribers' comment
+  - Drop explicit QoS on subscribers that had no explicit QoS in origin/main
+  (keep transient_local QoS only on route/vector_map)
+  - Remove the allow_same_message explanatory comments
+  * refactor(autoware_planning_evaluator): drop explicit QoS on planning_factors sub
+  origin/main created this subscriber with no explicit QoS.
+  * style(pre-commit): autofix
+  * fix: remove arg
+  * fix: cpplint
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+  Co-authored-by: kobayu858 <yutaro.kobayashi.2@tier4.jp>
+* fix(planning_evaluator): guard degenerate curvature samples in trajectory metrics (`#12906 <https://github.com/autowarefoundation/autoware_universe/issues/12906>`_)
+  Skip curvature calculation when the triangle edge-length product is near
+  zero to avoid NaN/Inf values polluting trajectory curvature statistics.
+  Co-authored-by: Cursor <cursoragent@cursor.com>
+* Contributors: Koichi Imai, Mete Fatih Cırıt, Ryohsuke Mitsudome, Taekjin LEE, Yuxuan Liu
+
+0.52.0 (2026-06-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* feat(autoware_vehicle_info_utils): refactor to use createFootprint with base_pose (`#12586 <https://github.com/autowarefoundation/autoware_universe/issues/12586>`_)
+  * refactor universe_utils to transform in createFootprint
+  * refactor mission_universe_planner to transform in createFootprint
+  * refactor path_optimizer to transform in createFootprint
+  * common-evaluator refactor createFootprint to apply base_link internally
+  * bpp refactor createFootprint to apply base_link internally
+  * bvp refactor createFootprint to apply base_link internally
+  ---------
+* Contributors: Sarun MUKDAPITAK, github-actions
+
+0.51.0 (2026-05-01)
+-------------------
+* Merge remote-tracking branch 'origin/main' into tmp/bot/bump_version_base
+* chore(planning_evaluator): change metric output json format (`#12404 <https://github.com/mitsudome-r/autoware_universe/issues/12404>`_)
+  fix metric json output format
+* feat(autoware_lanelet2_extension): replace remaining lanelet2_extension utilities functions - evaluator component  (`#12086 <https://github.com/mitsudome-r/autoware_universe/issues/12086>`_)
+  replace getArcCoordinates in evaluator component
+* fix(planning_evaluator): incorrect DRAC formula (`#12124 <https://github.com/mitsudome-r/autoware_universe/issues/12124>`_)
+  * fix drac calculation
+  * fix unit test
+  ---------
+* Contributors: Kem (TiankuiXian), Sarun MUKDAPITAK, github-actions
+
+0.50.0 (2026-02-14)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* fix(autoware_planning_evaluator): sort predicted paths (`#12034 <https://github.com/autowarefoundation/autoware_universe/issues/12034>`_)
+  fix predicted path sorting bug
+* refactor(evaluator): migrate deprecated getClosestLanelet() (`#11987 <https://github.com/autowarefoundation/autoware_universe/issues/11987>`_)
+* fix(autoware_planning_evaluator): a pet bug (`#11950 <https://github.com/autowarefoundation/autoware_universe/issues/11950>`_)
+  fix pet bug
+* chore(planning_evaluator): on the worst only (`#11932 <https://github.com/autowarefoundation/autoware_universe/issues/11932>`_)
+  on the worst only
+* feat(autoware_planning_evaluator): new obstacle metrics (`#11761 <https://github.com/autowarefoundation/autoware_universe/issues/11761>`_)
+  * tmp save
+  * remove some draft code
+  * add new implements
+  * polish code, need to update readme
+  * pre-commit
+  * update readme
+  * fix cppcheck
+  * fix unit test bug, and add test cases for ttc, drac.
+  * cry to fix ci building error
+  * refactor code
+  ---------
+* docs(planning_evaluator): revise general terminology (`#11833 <https://github.com/autowarefoundation/autoware_universe/issues/11833>`_)
+* Contributors: Kem (TiankuiXian), Mamoru Sobue, Ryohsuke Mitsudome, Zulfaqar Azmi
+
+0.49.0 (2025-12-30)
+-------------------
+* Merge remote-tracking branch 'origin/main' into prepare-0.49.0-changelog
+* fix: resolve clock type mismatch in tf2 lookups with simulation time (`#11523 <https://github.com/autowarefoundation/autoware_universe/issues/11523>`_)
+  * fix: resolve clock type mismatch in tf2 transform lookups
+  Replace rclcpp::Time(0) with tf2::TimePointZero in lookupTransform calls
+  to fix clock type conflicts when using simulation time.
+  The issue:
+  - rclcpp::Time(0) creates a time with SYSTEM_TIME clock type
+  - When nodes run with use_sim_time:=true, transforms use ROS_TIME clock
+  - This causes clock type mismatch errors in tf2 lookups
+  - Error: "Lookup would require extrapolation into the past"
+  The fix:
+  - tf2::TimePointZero is clock-type agnostic
+  - Correctly represents "get latest available transform"
+  - Also replaced rclcpp::Duration::from_seconds() with tf2::durationFromSec()
+  This bug affects transform lookups in critical safety and planning
+  components, causing runtime errors when simulation time is enabled.
+  Affected packages:
+  - autoware_autonomous_emergency_braking
+  - autoware_planning_evaluator
+  - autoware_freespace_planner
+  * style(pre-commit): autofix
+  ---------
+  Co-authored-by: pre-commit-ci-lite[bot] <117423508+pre-commit-ci-lite[bot]@users.noreply.github.com>
+  Co-authored-by: Shumpei Wakabayashi <42209144+shmpwk@users.noreply.github.com>
+* Contributors: Ryohsuke Mitsudome, ralwing
+
+0.48.0 (2025-11-18)
+-------------------
+* Merge remote-tracking branch 'origin/main' into humble
+* feat(planning_evaluator): refactor the obstacle_distance and obstacle_ttc metric (`#11478 <https://github.com/autowarefoundation/autoware_universe/issues/11478>`_)
+  * tmp save
+  * refactor and pre-commit
+  * tmp save
+  * fix start point bug and apply deceleration lower bound
+  * remove unused launch parm
+  * polish code
+  * fix unit tests
+  * update readme
+  ---------
+* fix(control_evaluator, planning_evaluator): fix goal-related metrics calculation (`#11337 <https://github.com/autowarefoundation/autoware_universe/issues/11337>`_)
+  * fix stop condition
+  * fix include
+  ---------
+* Contributors: Kem (TiankuiXian), Ryohsuke Mitsudome
+
+0.47.1 (2025-08-14)
+-------------------
+
 0.47.0 (2025-08-11)
 -------------------
 * feat: change planning output topic name to /planning/trajectory (`#11135 <https://github.com/autowarefoundation/autoware_universe/issues/11135>`_)

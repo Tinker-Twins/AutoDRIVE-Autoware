@@ -56,6 +56,11 @@ struct UnknownSubstitution : public Exception
   using Exception::Exception;
 };
 
+struct UnknownVariable : public Exception
+{
+  using Exception::Exception;
+};
+
 struct UnknownLogic : public Exception
 {
   using Exception::Exception;
@@ -77,6 +82,11 @@ struct LinkLoopFound : public Exception
 };
 
 struct UnitLoopFound : public Exception
+{
+  using Exception::Exception;
+};
+
+struct ValidationError : public Exception
 {
   using Exception::Exception;
 };

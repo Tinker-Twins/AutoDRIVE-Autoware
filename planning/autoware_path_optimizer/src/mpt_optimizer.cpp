@@ -14,16 +14,17 @@
 
 #include "autoware/path_optimizer/mpt_optimizer.hpp"
 
+#include "autoware/interpolation/spline_interpolation.hpp"
 #include "autoware/interpolation/spline_interpolation_points_2d.hpp"
 #include "autoware/motion_utils/trajectory/conversion.hpp"
 #include "autoware/motion_utils/trajectory/trajectory.hpp"
 #include "autoware/path_optimizer/utils/geometry_utils.hpp"
 #include "autoware/path_optimizer/utils/trajectory_utils.hpp"
-#include "autoware_utils/geometry/geometry.hpp"
-#include "autoware_utils/math/normalization.hpp"
-#include "tf2/utils.h"
 
+#include <autoware/agnocast_wrapper/node.hpp>
+#include <autoware_utils/math/normalization.hpp>
 #include <rclcpp/logging.hpp>
+#include <tf2/utils.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -174,22 +175,32 @@ double calcLateralDistToBounds(
 }
 }  // namespace
 
+template <typename NodeT>
 MPTOptimizer::MPTParam::MPTParam(
-  rclcpp::Node * node, const autoware::vehicle_info_utils::VehicleInfo & vehicle_info)
+  NodeT * node, const autoware::vehicle_info_utils::VehicleInfo & vehicle_info)
 {
   {  // option
-    steer_limit_constraint = node->declare_parameter<bool>("mpt.option.steer_limit_constraint");
-    enable_warm_start = node->declare_parameter<bool>("mpt.option.enable_warm_start");
-    enable_manual_warm_start = node->declare_parameter<bool>("mpt.option.enable_manual_warm_start");
+    steer_limit_constraint =
+      node->template declare_parameter<bool>("mpt.option.steer_limit_constraint");
+    enable_warm_start = node->template declare_parameter<bool>("mpt.option.enable_warm_start");
+    enable_manual_warm_start =
+      node->template declare_parameter<bool>("mpt.option.enable_manual_warm_start");
     enable_optimization_validation =
-      node->declare_parameter<bool>("mpt.option.enable_optimization_validation");
-    mpt_visualize_sampling_num = node->declare_parameter<int>("mpt.option.visualize_sampling_num");
+      node->template declare_parameter<bool>("mpt.option.enable_optimization_validation");
+    mpt_visualize_sampling_num =
+      node->template declare_parameter<int>("mpt.option.visualize_sampling_num");
   }
 
   {  // common
-    num_points = node->declare_parameter<int>("mpt.common.num_points");
-    delta_arc_length = node->declare_parameter<double>("mpt.common.delta_arc_length");
+    num_points = node->template declare_parameter<int>("mpt.common.num_points");
+    delta_arc_length = node->template declare_parameter<double>("mpt.common.delta_arc_length");
   }
+
+  use_acados = node->template declare_parameter<bool>("mpt.use_acados");
+  // Enable/disable the new MPT-style circle road-bound constraints in acados.
+  // Default false so we can A/B test behavior safely.
+  use_acados_circle_constraints =
+    node->template declare_parameter<bool>("mpt.use_acados_circle_constraints", false);
 
   // kinematics
   max_steer_rad = vehicle_info.max_steer_angle_rad;
@@ -197,93 +208,103 @@ MPTOptimizer::MPTParam::MPTParam(
   // NOTE: By default, optimization_center_offset will be vehicle_info.wheel_base * 0.8
   //       The 0.8 scale is adopted as it performed the best.
   constexpr double default_wheel_base_ratio = 0.8;
-  optimization_center_offset = node->declare_parameter<double>(
+  optimization_center_offset = node->template declare_parameter<double>(
     "mpt.kinematics.optimization_center_offset",
     vehicle_info.wheel_base_m * default_wheel_base_ratio);
 
   {  // clearance
     hard_clearance_from_road =
-      node->declare_parameter<double>("mpt.clearance.hard_clearance_from_road");
+      node->template declare_parameter<double>("mpt.clearance.hard_clearance_from_road");
     soft_clearance_from_road =
-      node->declare_parameter<double>("mpt.clearance.soft_clearance_from_road");
+      node->template declare_parameter<double>("mpt.clearance.soft_clearance_from_road");
   }
 
   {  // weight
     soft_collision_free_weight =
-      node->declare_parameter<double>("mpt.weight.soft_collision_free_weight");
+      node->template declare_parameter<double>("mpt.weight.soft_collision_free_weight");
 
-    lat_error_weight = node->declare_parameter<double>("mpt.weight.lat_error_weight");
-    yaw_error_weight = node->declare_parameter<double>("mpt.weight.yaw_error_weight");
-    yaw_error_rate_weight = node->declare_parameter<double>("mpt.weight.yaw_error_rate_weight");
-    steer_input_weight = node->declare_parameter<double>("mpt.weight.steer_input_weight");
-    steer_rate_weight = node->declare_parameter<double>("mpt.weight.steer_rate_weight");
+    lat_error_weight = node->template declare_parameter<double>("mpt.weight.lat_error_weight");
+    yaw_error_weight = node->template declare_parameter<double>("mpt.weight.yaw_error_weight");
+    yaw_error_rate_weight =
+      node->template declare_parameter<double>("mpt.weight.yaw_error_rate_weight");
+    steer_input_weight = node->template declare_parameter<double>("mpt.weight.steer_input_weight");
+    steer_rate_weight = node->template declare_parameter<double>("mpt.weight.steer_rate_weight");
 
     terminal_lat_error_weight =
-      node->declare_parameter<double>("mpt.weight.terminal_lat_error_weight");
+      node->template declare_parameter<double>("mpt.weight.terminal_lat_error_weight");
     terminal_yaw_error_weight =
-      node->declare_parameter<double>("mpt.weight.terminal_yaw_error_weight");
-    goal_lat_error_weight = node->declare_parameter<double>("mpt.weight.goal_lat_error_weight");
-    goal_yaw_error_weight = node->declare_parameter<double>("mpt.weight.goal_yaw_error_weight");
+      node->template declare_parameter<double>("mpt.weight.terminal_yaw_error_weight");
+    goal_lat_error_weight =
+      node->template declare_parameter<double>("mpt.weight.goal_lat_error_weight");
+    goal_yaw_error_weight =
+      node->template declare_parameter<double>("mpt.weight.goal_yaw_error_weight");
   }
 
   {  // avoidance
-    max_longitudinal_margin_for_bound_violation =
-      node->declare_parameter<double>("mpt.avoidance.max_longitudinal_margin_for_bound_violation");
-    max_bound_fixing_time = node->declare_parameter<double>("mpt.avoidance.max_bound_fixing_time");
-    max_avoidance_cost = node->declare_parameter<double>("mpt.avoidance.max_avoidance_cost");
-    avoidance_cost_margin = node->declare_parameter<double>("mpt.avoidance.avoidance_cost_margin");
+    max_longitudinal_margin_for_bound_violation = node->template declare_parameter<double>(
+      "mpt.avoidance.max_longitudinal_margin_for_bound_violation");
+    max_bound_fixing_time =
+      node->template declare_parameter<double>("mpt.avoidance.max_bound_fixing_time");
+    max_avoidance_cost =
+      node->template declare_parameter<double>("mpt.avoidance.max_avoidance_cost");
+    avoidance_cost_margin =
+      node->template declare_parameter<double>("mpt.avoidance.avoidance_cost_margin");
     avoidance_cost_band_length =
-      node->declare_parameter<double>("mpt.avoidance.avoidance_cost_band_length");
+      node->template declare_parameter<double>("mpt.avoidance.avoidance_cost_band_length");
     avoidance_cost_decrease_rate =
-      node->declare_parameter<double>("mpt.avoidance.avoidance_cost_decrease_rate");
-    min_drivable_width = node->declare_parameter<double>("mpt.avoidance.min_drivable_width");
+      node->template declare_parameter<double>("mpt.avoidance.avoidance_cost_decrease_rate");
+    min_drivable_width =
+      node->template declare_parameter<double>("mpt.avoidance.min_drivable_width");
 
     avoidance_lat_error_weight =
-      node->declare_parameter<double>("mpt.avoidance.weight.lat_error_weight");
+      node->template declare_parameter<double>("mpt.avoidance.weight.lat_error_weight");
     avoidance_yaw_error_weight =
-      node->declare_parameter<double>("mpt.avoidance.weight.yaw_error_weight");
+      node->template declare_parameter<double>("mpt.avoidance.weight.yaw_error_weight");
     avoidance_steer_input_weight =
-      node->declare_parameter<double>("mpt.avoidance.weight.steer_input_weight");
+      node->template declare_parameter<double>("mpt.avoidance.weight.steer_input_weight");
   }
 
   {  // collision free constraints
-    l_inf_norm = node->declare_parameter<bool>("mpt.collision_free_constraints.option.l_inf_norm");
-    soft_constraint =
-      node->declare_parameter<bool>("mpt.collision_free_constraints.option.soft_constraint");
-    hard_constraint =
-      node->declare_parameter<bool>("mpt.collision_free_constraints.option.hard_constraint");
+    l_inf_norm =
+      node->template declare_parameter<bool>("mpt.collision_free_constraints.option.l_inf_norm");
+    soft_constraint = node->template declare_parameter<bool>(
+      "mpt.collision_free_constraints.option.soft_constraint");
+    hard_constraint = node->template declare_parameter<bool>(
+      "mpt.collision_free_constraints.option.hard_constraint");
   }
 
   {  // vehicle_circles
     // NOTE: Vehicle shape for collision free constraints is considered as a set of circles
-    vehicle_circles_method =
-      node->declare_parameter<std::string>("mpt.collision_free_constraints.vehicle_circles.method");
+    vehicle_circles_method = node->template declare_parameter<std::string>(
+      "mpt.collision_free_constraints.vehicle_circles.method");
 
     // uniform circles
-    vehicle_circles_uniform_circle_num = node->declare_parameter<int>(
+    vehicle_circles_uniform_circle_num = node->template declare_parameter<int>(
       "mpt.collision_free_constraints.vehicle_circles.uniform_circle.num");
-    vehicle_circles_uniform_circle_radius_ratio = node->declare_parameter<double>(
+    vehicle_circles_uniform_circle_radius_ratio = node->template declare_parameter<double>(
       "mpt.collision_free_constraints.vehicle_circles.uniform_circle.radius_ratio");
 
     // bicycle model
-    vehicle_circles_bicycle_model_num = node->declare_parameter<int>(
+    vehicle_circles_bicycle_model_num = node->template declare_parameter<int>(
       "mpt.collision_free_constraints.vehicle_circles.bicycle_model.num_for_"
       "calculation");
-    vehicle_circles_bicycle_model_rear_radius_ratio = node->declare_parameter<double>(
+    vehicle_circles_bicycle_model_rear_radius_ratio = node->template declare_parameter<double>(
       "mpt.collision_free_constraints.vehicle_circles."
       "bicycle_model.rear_radius_ratio");
-    vehicle_circles_bicycle_model_front_radius_ratio = node->declare_parameter<double>(
+    vehicle_circles_bicycle_model_front_radius_ratio = node->template declare_parameter<double>(
       "mpt.collision_free_constraints.vehicle_circles."
       "bicycle_model.front_radius_ratio");
 
     // fitting uniform circles
-    vehicle_circles_fitting_uniform_circle_num = node->declare_parameter<int>(
+    vehicle_circles_fitting_uniform_circle_num = node->template declare_parameter<int>(
       "mpt.collision_free_constraints.vehicle_circles.fitting_uniform_circle.num");
   }
 
   {  // validation
-    max_validation_lat_error = node->declare_parameter<double>("mpt.validation.max_lat_error");
-    max_validation_yaw_error = node->declare_parameter<double>("mpt.validation.max_yaw_error");
+    max_validation_lat_error =
+      node->template declare_parameter<double>("mpt.validation.max_lat_error");
+    max_validation_yaw_error =
+      node->template declare_parameter<double>("mpt.validation.max_yaw_error");
   }
 }
 
@@ -303,6 +324,10 @@ void MPTOptimizer::MPTParam::onParam(const std::vector<rclcpp::Parameter> & para
   // common
   update_param<int>(parameters, "mpt.common.num_points", num_points);
   update_param<double>(parameters, "mpt.common.delta_arc_length", delta_arc_length);
+
+  update_param<bool>(parameters, "mpt.use_acados", use_acados);
+  update_param<bool>(
+    parameters, "mpt.use_acados_circle_constraints", use_acados_circle_constraints);
 
   // kinematics
   update_param<double>(
@@ -397,6 +422,45 @@ void MPTOptimizer::MPTParam::onParam(const std::vector<rclcpp::Parameter> & para
   }
 }
 
+template <typename NodeT>
+void MPTOptimizer::setUpPublishers(NodeT * node)
+{
+  const auto make_traj_pub = [&](const std::string & topic) {
+    return [publisher = node->template create_publisher<Trajectory>(topic, 1)](
+             const Trajectory & msg) { publisher->publish(msg); };
+  };
+  const auto make_array_pub = [&](const std::string & topic) {
+    return [publisher = node->template create_publisher<std_msgs::msg::Float32MultiArray>(
+              topic, 1)](const std_msgs::msg::Float32MultiArray & msg) { publisher->publish(msg); };
+  };
+
+  debug_fixed_traj_pub_ = make_traj_pub("~/debug/mpt_fixed_traj");
+  debug_ref_traj_pub_ = make_traj_pub("~/debug/mpt_ref_traj");
+  debug_mpt_traj_pub_ = make_traj_pub("~/debug/mpt_traj");
+  debug_optimised_steering_pub_ = make_array_pub("~/debug/optimised_steering");
+
+  debug_acados_mpt_traj_pub_ = make_traj_pub("~/debug/acados_mpt_traj");
+  debug_acados_optimised_steering_pub_ = make_array_pub("~/debug/acados_optimised_steering");
+  debug_optimised_states_pub_ = make_array_pub("~/debug/optimised_states");
+  debug_acados_optimised_states_pub_ = make_array_pub("~/debug/acados_optimised_states");
+  debug_ref_steering_pub_ = make_array_pub("~/debug/ref_steering");
+}
+
+template <typename NodeT>
+void MPTOptimizer::initializeCommon(NodeT * node)
+{
+  mpt_param_ = MPTParam(node, vehicle_info_);
+  updateVehicleCircles();
+  debug_data_ptr_->mpt_visualize_sampling_num = mpt_param_.mpt_visualize_sampling_num;
+
+  state_equation_generator_ =
+    StateEquationGenerator(vehicle_info_.wheel_base_m, mpt_param_.max_steer_rad, time_keeper_);
+
+  osqp_solver_ptr_ = std::make_unique<autoware::osqp_interface::OSQPInterface>(osqp_epsilon_);
+
+  setUpPublishers(node);
+}
+
 MPTOptimizer::MPTOptimizer(
   rclcpp::Node * node, const bool enable_debug_info, const EgoNearestParam ego_nearest_param,
   const autoware::vehicle_info_utils::VehicleInfo & vehicle_info,
@@ -410,22 +474,24 @@ MPTOptimizer::MPTOptimizer(
   time_keeper_(time_keeper),
   logger_(node->get_logger().get_child("mpt_optimizer"))
 {
-  // initialize mpt param
-  mpt_param_ = MPTParam(node, vehicle_info);
-  updateVehicleCircles();
-  debug_data_ptr_->mpt_visualize_sampling_num = mpt_param_.mpt_visualize_sampling_num;
+  initializeCommon(node);
+}
 
-  // state equation generator
-  state_equation_generator_ =
-    StateEquationGenerator(vehicle_info_.wheel_base_m, mpt_param_.max_steer_rad, time_keeper_);
-
-  // osqp solver
-  osqp_solver_ptr_ = std::make_unique<autoware::osqp_interface::OSQPInterface>(osqp_epsilon_);
-
-  // publisher
-  debug_fixed_traj_pub_ = node->create_publisher<Trajectory>("~/debug/mpt_fixed_traj", 1);
-  debug_ref_traj_pub_ = node->create_publisher<Trajectory>("~/debug/mpt_ref_traj", 1);
-  debug_mpt_traj_pub_ = node->create_publisher<Trajectory>("~/debug/mpt_traj", 1);
+MPTOptimizer::MPTOptimizer(
+  autoware::agnocast_wrapper::Node * node, const bool enable_debug_info,
+  const EgoNearestParam ego_nearest_param,
+  const autoware::vehicle_info_utils::VehicleInfo & vehicle_info,
+  const TrajectoryParam & traj_param, const std::shared_ptr<DebugData> debug_data_ptr,
+  const std::shared_ptr<autoware_utils::TimeKeeper> time_keeper)
+: enable_debug_info_(enable_debug_info),
+  ego_nearest_param_(ego_nearest_param),
+  vehicle_info_(vehicle_info),
+  traj_param_(traj_param),
+  debug_data_ptr_(debug_data_ptr),
+  time_keeper_(time_keeper),
+  logger_(node->get_logger().get_child("mpt_optimizer"))
+{
+  initializeCommon(node);
 }
 
 void MPTOptimizer::updateVehicleCircles()
@@ -482,7 +548,7 @@ std::optional<std::vector<TrajectoryPoint>> MPTOptimizer::optimizeTrajectory(
   const auto & traj_points = p.traj_points;
 
   // 1. calculate reference points
-  auto ref_points = calcReferencePoints(planner_data, traj_points);
+  auto [ref_points, ref_points_spline] = calcReferencePoints(planner_data, traj_points);
   if (ref_points.size() < 2) {
     RCLCPP_INFO_EXPRESSION(
       logger_, enable_debug_info_, "return std::nullopt since ref_points size is less than 2.");
@@ -503,28 +569,80 @@ std::optional<std::vector<TrajectoryPoint>> MPTOptimizer::optimizeTrajectory(
 
   // 6. optimize steer angles
   const auto optimized_variables = calcOptimizedSteerAngles(ref_points, obj_mat, const_mat);
-  if (!optimized_variables) {
+  if (!optimized_variables && !mpt_param_.use_acados) {
     RCLCPP_WARN(logger_, "return std::nullopt since could not solve qp");
 
     return std::nullopt;
   }
 
   // 7. convert to points with validation
-  auto mpt_traj_points = calcMPTPoints(ref_points, *optimized_variables, mpt_mat);
-  if (!mpt_traj_points) {
+  std::optional<std::vector<TrajectoryPoint>> mpt_traj_points =
+    optimized_variables ? calcMPTPoints(ref_points, *optimized_variables, mpt_mat) : std::nullopt;
+  if (!mpt_traj_points && !mpt_param_.use_acados) {
     RCLCPP_WARN(logger_, "return std::nullopt since lateral or yaw error is too large.");
     return std::nullopt;
   }
 
-  // 8. publish trajectories for debug
-  publishDebugTrajectories(p.header, ref_points, *mpt_traj_points);
+  std::optional<std::vector<TrajectoryPoint>> output_trajectory = mpt_traj_points;
+
+  if (mpt_param_.use_acados) {
+    ref_points_spline.updateCurvatureSpline();
+
+    if (optimized_variables) {
+      const size_t D_x = state_equation_generator_.getDimX();
+      const size_t D_u = state_equation_generator_.getDimU();
+      const size_t N_ref = ref_points.size();
+      const size_t N_x = N_ref * D_x;
+      const size_t N_u = (N_ref - 1) * D_u;
+      const auto & optimized_states = optimized_variables->segment(0, N_x);
+      const auto & optimized_steering = optimized_variables->segment(N_x, N_u);
+      publishOptimizedSteering(optimized_steering);
+      publishOptimizedStates(optimized_states, N_ref);
+    }
+
+    // 8. run acados mpt (optional)
+    std::optional<std::vector<TrajectoryPoint>> acados_traj_points;
+    AcadosSolution acados_result;
+
+    time_keeper_->start_track("runAcadosMPT");
+    acados_result = runAcadosMPT(ref_points, ref_points_spline, p.ego_pose);
+    time_keeper_->end_track("runAcadosMPT");
+
+    acados_traj_points = convertAcadosSolutionToTrajectory(ref_points, acados_result);
+
+    if (!acados_traj_points) {
+      RCLCPP_WARN(logger_, "Failed to convert Acados solution to trajectory");
+      return std::nullopt;
+    }
+
+    updateDebugDataAndPublishAcadosSteering(acados_result, ref_points, *acados_traj_points);
+
+    // 9.b. publish acados trajectory for debug
+    publishAcadosTrajectory(*acados_traj_points, p.header);
+
+    publishAcadosStates(acados_result);
+
+    publishReferenceTrajectory(ref_points, p.header);
+
+    publishReferenceSteeringAngles(ref_points_spline);
+
+    output_trajectory = std::move(acados_traj_points);
+  }
+
+  if (mpt_traj_points) {
+    // 9.a. publish trajectories for debug
+    publishDebugTrajectories(p.header, ref_points, *mpt_traj_points);
+  } else {
+    publishDebugTrajectories(p.header, ref_points, std::vector<TrajectoryPoint>());
+  }
 
   debug_data_ptr_->ref_points = ref_points;
   prev_ref_points_ptr_ = std::make_shared<std::vector<ReferencePoint>>(ref_points);
   prev_optimized_traj_points_ptr_ =
-    std::make_shared<std::vector<TrajectoryPoint>>(*mpt_traj_points);
+    mpt_traj_points ? std::make_shared<std::vector<TrajectoryPoint>>(std::move(*mpt_traj_points))
+                    : nullptr;
 
-  return mpt_traj_points;
+  return output_trajectory;
 }
 
 std::optional<std::vector<TrajectoryPoint>> MPTOptimizer::getPrevOptimizedTrajectoryPoints() const
@@ -535,8 +653,405 @@ std::optional<std::vector<TrajectoryPoint>> MPTOptimizer::getPrevOptimizedTrajec
   return std::nullopt;
 }
 
-std::vector<ReferencePoint> MPTOptimizer::calcReferencePoints(
-  const PlannerData & planner_data, const std::vector<TrajectoryPoint> & smoothed_points) const
+void MPTOptimizer::publishOptimizedSteering(const Eigen::VectorXd & optimized_variables) const
+{
+  std_msgs::msg::Float32MultiArray msg;
+  msg.layout.dim.push_back(std_msgs::msg::MultiArrayDimension());
+  msg.layout.dim[0].size = optimized_variables.size();
+  msg.layout.dim[0].stride = optimized_variables.size();
+
+  for (size_t i = 0; i < static_cast<size_t>(optimized_variables.size()); ++i) {
+    msg.data.push_back(static_cast<float>(optimized_variables(i)));
+  }
+
+  debug_optimised_steering_pub_(msg);
+}
+
+void MPTOptimizer::publishOptimizedStates(const Eigen::VectorXd & states, const size_t N) const
+{
+  std_msgs::msg::Float32MultiArray msg;
+  // Format as flat array: [eY_0, ePsi_0, eY_1, ePsi_1, ..., eY_N-1, ePsi_N-1]
+  for (size_t i = 0; i < N; ++i) {
+    msg.data.push_back(static_cast<float>(states(2 * i)));      // eY
+    msg.data.push_back(static_cast<float>(states(2 * i + 1)));  // ePsi
+  }
+  debug_optimised_states_pub_(msg);
+}
+
+void MPTOptimizer::updateDebugDataAndPublishAcadosSteering(
+  const AcadosSolution & acados_result, const std::vector<ReferencePoint> & ref_points,
+  const std::vector<TrajectoryPoint> & acados_traj_points)
+{
+  // Publish optimized steering (convert Acados controls to Eigen vector)
+  Eigen::VectorXd steering_angles(acados_result.utraj.size());
+  for (size_t i = 0; i < acados_result.utraj.size(); ++i) {
+    steering_angles(i) = acados_result.utraj[i][0];  // Extract delta (steering)
+  }
+
+  debug_data_ptr_->ref_points = ref_points;
+  prev_ref_points_ptr_ = std::make_shared<std::vector<ReferencePoint>>(ref_points);
+  prev_optimized_traj_points_ptr_ =
+    std::make_shared<std::vector<TrajectoryPoint>>(acados_traj_points);
+
+  std_msgs::msg::Float32MultiArray acados_steering_msg;
+  for (const auto & delta : acados_result.utraj) {
+    acados_steering_msg.data.push_back(static_cast<float>(delta[0]));
+  }
+
+  debug_acados_optimised_steering_pub_(acados_steering_msg);
+}
+
+void MPTOptimizer::publishAcadosTrajectory(
+  const std::vector<TrajectoryPoint> & acados_traj_points,
+  const std_msgs::msg::Header & header) const
+{
+  // Publish acados trajectory to separate topic for comparison
+  const auto acados_traj = autoware::motion_utils::convertToTrajectory(acados_traj_points, header);
+  debug_acados_mpt_traj_pub_(acados_traj);
+}
+
+void MPTOptimizer::publishAcadosStates(const AcadosSolution & acados_result) const
+{
+  // Publish acados states
+  const auto acados_states = acados_result.xtraj;
+  const size_t N_acados = CURVILINEAR_BICYCLE_MODEL_SPATIAL_N;
+  std_msgs::msg::Float32MultiArray acados_states_msg;
+  for (size_t i = 0; i < N_acados; ++i) {
+    acados_states_msg.data.push_back(static_cast<float>(acados_states[i][0]));  // eY
+    acados_states_msg.data.push_back(static_cast<float>(acados_states[i][1]));  // ePsi
+  }
+  debug_acados_optimised_states_pub_(acados_states_msg);
+}
+
+void MPTOptimizer::publishReferenceTrajectory(
+  const std::vector<ReferencePoint> & ref_points, const std_msgs::msg::Header & header) const
+{
+  // Publish reference trajectory for comparison
+  const auto ref_traj = autoware::motion_utils::convertToTrajectory(
+    trajectory_utils::convertToTrajectoryPoints(ref_points), header);
+  debug_ref_traj_pub_(ref_traj);
+}
+
+void MPTOptimizer::publishReferenceSteeringAngles(
+  const autoware::interpolation::SplineInterpolationPoints2d & ref_points_spline) const
+{
+  // Publish reference trajectory steering angles (from curvature)
+  // Sample at 0.1m intervals for finer granularity
+  std_msgs::msg::Float32MultiArray ref_steering_msg;
+  constexpr double sampling_interval = 0.1;  // 0.1m sampling interval
+
+  if (ref_points_spline.getSize() > 1) {
+    // Get total arc length
+    const double total_s = ref_points_spline.getAccumulatedLength(ref_points_spline.getSize() - 1);
+
+    // Sample at 0.1m intervals along the trajectory
+    size_t current_segment = 0;
+    for (double s = 0.0; s <= total_s; s += sampling_interval) {
+      // Clamp s to valid range [0, total_s]
+      const double clamped_s = std::min(s, total_s);
+
+      // Find which segment this s belongs to (optimize by starting from current segment)
+      for (size_t i = current_segment; i < ref_points_spline.getSize() - 1; ++i) {
+        const double segment_start = ref_points_spline.getAccumulatedLength(i);
+        const double segment_end = (i + 1 < ref_points_spline.getSize() - 1)
+                                     ? ref_points_spline.getAccumulatedLength(i + 1)
+                                     : total_s;
+
+        if (clamped_s >= segment_start && clamped_s <= segment_end) {
+          current_segment = i;
+          // Calculate offset within the segment
+          const double s_offset = clamped_s - segment_start;
+
+          // Get curvature at this point (function handles clamping internally)
+          const double curvature = ref_points_spline.getSplineInterpolatedCurvature(i, s_offset);
+          const double ref_steer_angle = std::atan2(vehicle_info_.wheel_base_m * curvature, 1.0);
+          ref_steering_msg.data.push_back(static_cast<float>(ref_steer_angle));
+          break;
+        }
+      }
+
+      // Stop if we've reached the end
+      if (clamped_s >= total_s - 1e-9) {
+        break;
+      }
+    }
+  }
+  debug_ref_steering_pub_(ref_steering_msg);
+}
+
+geometry_msgs::msg::Point getCorner(const geometry_msgs::msg::Pose & ego_pose, double dx, double dy)
+{
+  // Convert quaternion to roll, pitch, yaw
+  tf2::Quaternion q(
+    ego_pose.orientation.x, ego_pose.orientation.y, ego_pose.orientation.z, ego_pose.orientation.w);
+
+  double roll, pitch, yaw;
+  tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
+
+  const double cos_yaw = std::cos(yaw);
+  const double sin_yaw = std::sin(yaw);
+
+  geometry_msgs::msg::Point p;
+  p.x = ego_pose.position.x + dx * cos_yaw - dy * sin_yaw;
+  p.y = ego_pose.position.y + dx * sin_yaw + dy * cos_yaw;
+  p.z = ego_pose.position.z;
+  return p;
+}
+
+// Build parameter vector and initial state x0 from the request. If a parameter-size mismatch
+// is detected, this will set skipSolve=true and populate the response with empty results.
+std::array<double, NP> MPTOptimizer::buildParameters(
+  const std::vector<double> & knots, const std::vector<double> & curvatures) const
+{
+  RCLCPP_DEBUG(logger_, "sizes: knots=%zu curvatures=%zu", knots.size(), curvatures.size());
+
+  // Build parameters vector similar to Python
+  std::array<double, NP> parameters;
+  parameters.fill(0.0);
+  double s_interp = 0.0;
+  size_t idx = 0;
+
+  // 1. s_interp
+  parameters[idx++] = s_interp;
+
+  // 2. knots
+  for (double v : knots) {
+    parameters[idx++] = v;
+  }
+
+  // 3. Compute cubic spline coefficients from curvatures
+  // Fit a cubic spline to (knots, curvatures) and extract the 4×(N-1) coefficients
+
+  autoware::interpolation::SplineInterpolation spline(knots, curvatures);
+  const Eigen::VectorXd coeffs_eigen = spline.getCoefficients();
+  const std::vector<double> clothoid_coeffs_flat(
+    coeffs_eigen.data(), coeffs_eigen.data() + coeffs_eigen.size());
+
+  for (double v : clothoid_coeffs_flat) {
+    parameters[idx++] = v;
+  }
+
+  const double lf = vehicle_info_.wheel_base_m;
+
+  parameters[idx++] = lf;
+  parameters[idx++] = 0.0;
+
+  // Ensure the circle-constraint tail of p is filled deterministically.
+  // Layout: [... base ... | cos_beta[0..NH-1] | sin_beta[0..NH-1] | lon_offset[0..NH-1]]
+  const size_t cos_beta_offset = NP - 3 * NH;
+  const size_t sin_beta_offset = NP - 2 * NH;
+  const size_t lon_offset_offset = NP - 1 * NH;
+  for (size_t i = 0; i < NH; ++i) {
+    parameters[cos_beta_offset + i] = 1.0;
+    parameters[sin_beta_offset + i] = 0.0;
+    parameters[lon_offset_offset + i] = (i < vehicle_circle_longitudinal_offsets_.size())
+                                          ? vehicle_circle_longitudinal_offsets_.at(i)
+                                          : 0.0;
+  }
+
+  return parameters;
+}
+
+void MPTOptimizer::setParametersToSolver(
+  const std::array<double, NP> & parameters, const std::vector<ReferencePoint> & ref_points,
+  const double s0)
+{
+  const double sref = mpt_param_.num_points * mpt_param_.delta_arc_length;
+
+  for (size_t stage = 0; stage < N; ++stage) {
+    std::array<double, NP> params_copy = parameters;
+    double s_interp =
+      (sref > 0.0) ? s0 + sref * (static_cast<double>(stage) / static_cast<double>(N)) : 0.0;
+    params_copy[0] = s_interp;
+
+    // Slowly introduce ref_points[*].beta and bounds_on_constraints to the acados interface:
+    // - Build per-stage arrays and hand them to AcadosInterface, which writes cos/sin(beta) into p
+    // and sets lh/uh.
+    std::array<double, NH> beta_arr{};
+    std::array<double, NH> lh{};
+    std::array<double, NH> uh{};
+    beta_arr.fill(0.0);
+    lh.fill(-1.0e9);
+    uh.fill(1.0e9);
+
+    // If disabled, leave beta=0 and lh/uh wide so constraints are effectively off.
+    if (!mpt_param_.use_acados_circle_constraints) {
+      acados_interface_.applyCircleConstraintsToParams(
+        static_cast<int>(stage), params_copy, beta_arr, lh, uh);
+
+      acados_interface_.setParameters(stage, params_copy);
+
+      continue;
+    }
+
+    const size_t ref_idx = std::min(stage, ref_points.size() > 0 ? ref_points.size() - 1 : 0UL);
+    for (size_t l_idx = 0; l_idx < NH; ++l_idx) {
+      // beta
+      if (ref_points.at(ref_idx).beta.size() > l_idx) {
+        beta_arr[l_idx] = ref_points.at(ref_idx).beta.at(l_idx);
+      }
+
+      // bounds (directly from bounds_on_constraints, with the same offset logic as
+      // extractBounds())
+      if (
+        ref_points.at(ref_idx).bounds_on_constraints.size() > l_idx &&
+        vehicle_circle_radiuses_.size() > l_idx) {
+        const double bounds_offset =
+          vehicle_info_.vehicle_width_m / 2.0 - vehicle_circle_radiuses_.at(l_idx);
+        const double lh_tight =
+          ref_points.at(ref_idx).bounds_on_constraints.at(l_idx).lower_bound - bounds_offset;
+        const double uh_tight =
+          ref_points.at(ref_idx).bounds_on_constraints.at(l_idx).upper_bound + bounds_offset;
+
+        // With soft constraints enabled in acados (slacks), keep tight bounds and
+        // scale the slack penalty via gamma. This avoids "capping" eY while remaining feasible.
+        lh[l_idx] = lh_tight;
+        uh[l_idx] = uh_tight;
+      }
+    }
+
+    acados_interface_.applyCircleConstraintsToParams(
+      static_cast<int>(stage), params_copy, beta_arr, lh, uh);
+
+    // Soft constraints use fixed weights set during MPC generation
+    acados_interface_.setParameters(stage, params_copy);
+  }
+}
+
+std::optional<std::vector<TrajectoryPoint>> MPTOptimizer::convertAcadosSolutionToTrajectory(
+  std::vector<ReferencePoint> & ref_points, const AcadosSolution & acados_solution) const
+{
+  autoware_utils::ScopedTimeTrack st(__func__, *time_keeper_);
+
+  // Check if solution is valid
+  // Status 0-3: Success/warnings (accepted)
+  // Status 4: QP MINSTEP error, but may still have good residuals - accept it
+  // Status >4: Actual errors (rejected)
+  if (acados_solution.status > 4) {
+    RCLCPP_WARN(logger_, "Acados solver returned error status: %d", acados_solution.status);
+    return std::nullopt;
+  }
+  if (acados_solution.status == 4) {
+    // Status 4 (QP MINSTEP) - log warning but accept since residuals are often good
+    RCLCPP_WARN(
+      logger_, "Acados solver returned QP MINSTEP (status 4), but accepting solution. Info: %s",
+      acados_solution.info.c_str());
+  } else if (acados_solution.status > 0) {
+    RCLCPP_DEBUG(logger_, "Acados solver returned status: %d", acados_solution.status);
+  }
+
+  // The Acados state vector contains:
+  // x[0] = eY (lateral error)
+  // x[1] = eψ (yaw/heading error)
+
+  // The control vector contains:
+  // u[0] = delta (steering angle)
+
+  const size_t & N_ref = ref_points.size();
+
+  std::vector<TrajectoryPoint> traj_points;
+  traj_points.reserve(N_ref);
+
+  for (size_t i = 0; i < N_ref; ++i) {
+    auto & ref_point = ref_points.at(i);
+    const auto & state = acados_solution.xtraj[i];
+
+    // Extract lateral and yaw errors from Acados state
+    const double lat_error = state[0];  // eY
+    const double yaw_error = state[1];  // eψ
+
+    // Validate optimization result
+    if (mpt_param_.enable_optimization_validation) {
+      if (
+        mpt_param_.max_validation_lat_error < std::abs(lat_error) ||
+        mpt_param_.max_validation_yaw_error < std::abs(yaw_error)) {
+        RCLCPP_WARN(
+          logger_, "Acados solution validation failed at index %zu: lat_error=%.3f, yaw_error=%.3f",
+          i, lat_error, yaw_error);
+        return std::nullopt;
+      }
+    }
+
+    // Store optimization result
+    ref_point.optimized_kinematic_state = KinematicState{lat_error, yaw_error};
+
+    // Store steering input (last state has no control)
+    if (i == N_ref - 1) {
+      ref_point.optimized_input = 0.0;
+    } else {
+      ref_point.optimized_input = acados_solution.utraj[i][0];
+    }
+
+    // Create trajectory point with updated pose and velocity
+    TrajectoryPoint traj_point;
+    traj_point.pose = ref_point.offsetDeviation(lat_error, yaw_error);
+    traj_point.longitudinal_velocity_mps = static_cast<float>(ref_point.longitudinal_velocity_mps);
+
+    traj_points.push_back(traj_point);
+  }
+
+  return traj_points;
+}
+
+AcadosSolution MPTOptimizer::runAcadosMPT(
+  const std::vector<ReferencePoint> & ref_points,
+  autoware::interpolation::SplineInterpolationPoints2d & ref_points_spline,
+  const geometry_msgs::msg::Pose & ego_pose)
+{
+  // Get spline coefficients for curvature only
+  const auto & knots = ref_points_spline.getSplineKnots();
+  const auto & curvatures = ref_points_spline.getSplineInterpolatedCurvatures();
+
+  const auto [s_ego, e_y_ego] =
+    ref_points_spline.projectPointOntoSpline(ego_pose.position.x, ego_pose.position.y);
+
+  const double ego_yaw = tf2::getYaw(ego_pose.orientation);
+  const double ref_yaw = ref_points_spline.getSplineInterpolatedYaw(0, s_ego);
+  const double e_psi_ego = ego_yaw - ref_yaw;
+
+  // Convert arrays to vectors for buildParameters
+  std::vector<double> knots_vec(knots.begin(), knots.end());
+  std::vector<double> curvatures_vec(curvatures.begin(), curvatures.end());
+
+  size_t n_segments = knots.size() - 1;
+
+  size_t target_n_knots = CURVILINEAR_BICYCLE_MODEL_SPATIAL_N;
+  size_t target_segments = target_n_knots - 1;
+
+  // Adjust sizes if necessary (simple strategy: extend last values)
+  if (n_segments < target_segments) {
+    ref_points_spline.extendLinearlyForward(target_n_knots, mpt_param_.delta_arc_length);
+
+    const auto & knots_new = ref_points_spline.getSplineKnots();
+    const auto & curvatures_new = ref_points_spline.getSplineInterpolatedCurvatures();
+    knots_vec.assign(knots_new.begin(), knots_new.end());
+    curvatures_vec.assign(curvatures_new.begin(), curvatures_new.end());
+  } else if (n_segments > target_segments) {
+    ref_points_spline.resize(target_n_knots);
+
+    const auto & knots_new = ref_points_spline.getSplineKnots();
+    const auto & curvatures_new = ref_points_spline.getSplineInterpolatedCurvatures();
+
+    knots_vec.assign(knots_new.begin(), knots_new.end());
+    curvatures_vec.assign(curvatures_new.begin(), curvatures_new.end());
+  }
+
+  std::array<double, NX> x0;
+  x0[0] = e_y_ego;
+  x0[1] = e_psi_ego;
+
+  std::array<double, NP> parameters = buildParameters(knots_vec, curvatures_vec);
+
+  setParametersToSolver(parameters, ref_points, s_ego);
+
+  AcadosSolution acados_solution = acados_interface_.getControl(x0);
+
+  return acados_solution;
+}
+
+std::pair<std::vector<ReferencePoint>, autoware::interpolation::SplineInterpolationPoints2d>
+MPTOptimizer::calcReferencePoints(
+  const PlannerData & planner_data, const std::vector<TrajectoryPoint> & smoothed_points)
 {
   autoware_utils::ScopedTimeTrack st(__func__, *time_keeper_);
 
@@ -547,7 +1062,7 @@ std::vector<ReferencePoint> MPTOptimizer::calcReferencePoints(
 
   // 1. resample and convert smoothed points type from trajectory points to reference points
   time_keeper_->start_track("resampleReferencePoints");
-  auto ref_points = [&]() {
+  std::vector<ReferencePoint> ref_points = [&]() {
     const auto resampled_smoothed_points =
       trajectory_utils::resampleTrajectoryPointsWithoutStopPoint(
         smoothed_points, mpt_param_.delta_arc_length);
@@ -575,16 +1090,15 @@ std::vector<ReferencePoint> MPTOptimizer::calcReferencePoints(
   updateCurvature(ref_points, ref_points_spline);
 
   // 4. crop backward
-  // NOTE: Start point may change. Spline calculation is required.
+  // NOTE: Start point may change; spline is refreshed after updateFixedPoint (step 5).
   ref_points = autoware::motion_utils::cropPoints(
     ref_points, p.ego_pose.position, ego_seg_idx, forward_traj_length + tmp_margin,
     backward_traj_length);
-  ref_points_spline = autoware::interpolation::SplineInterpolationPoints2d(ref_points);
   ego_seg_idx = trajectory_utils::findEgoSegmentIndex(ref_points, p.ego_pose, ego_nearest_param_);
 
   // 5. update fixed points, and resample
   // NOTE: This must be after backward cropping.
-  //       New start point may be added and resampled. Spline calculation is required.
+  //       New start point may be added and resampled. Spline is rebuilt on ref_points below.
   updateFixedPoint(ref_points);
   ref_points = trajectory_utils::sanitizePoints(ref_points);
   ref_points_spline = autoware::interpolation::SplineInterpolationPoints2d(ref_points);
@@ -601,14 +1115,31 @@ std::vector<ReferencePoint> MPTOptimizer::calcReferencePoints(
   // NOTE: This must be after calculation of bounds and delta arc length
   updateExtraPoints(ref_points);
 
-  // 9. crop forward
-  // ref_points = autoware::motion_utils::cropForwardPoints(
-  //   ref_points, p.ego_pose.position, ego_seg_idx, forward_traj_length);
+  // 9. crop forward — pre-acados used resize(); acados path uses cropForwardPoints
+  if (mpt_param_.use_acados) {
+    ego_seg_idx = trajectory_utils::findEgoSegmentIndex(ref_points, p.ego_pose, ego_nearest_param_);
+    ref_points = autoware::motion_utils::cropForwardPoints(
+      ref_points, p.ego_pose.position, ego_seg_idx, forward_traj_length);
+
+    if (ref_points.size() < 2) {
+      return std::make_pair(ref_points, autoware::interpolation::SplineInterpolationPoints2d{});
+    }
+
+    // Must rebuild spline after forward crop; returning the pre-crop spline breaks
+    // projectPointOntoSpline / yaw / curvature when ego or the window jumps.
+    ref_points_spline = autoware::interpolation::SplineInterpolationPoints2d(ref_points);
+    updateOrientation(ref_points, ref_points_spline);
+    updateCurvature(ref_points, ref_points_spline);
+
+    return std::make_pair(ref_points, ref_points_spline);
+  }
+
   if (static_cast<size_t>(mpt_param_.num_points) < ref_points.size()) {
     ref_points.resize(mpt_param_.num_points);
   }
 
-  return ref_points;
+  ref_points_spline = autoware::interpolation::SplineInterpolationPoints2d(ref_points);
+  return std::make_pair(ref_points, ref_points_spline);
 }
 
 void MPTOptimizer::updateOrientation(
@@ -1235,6 +1766,7 @@ MPTOptimizer::ObjectiveMatrix MPTOptimizer::calcObjectiveMatrix(
   // generate T matrix and vector to shift optimization center
   // NOTE: Z is defined as time-series vector of shifted deviation
   //       error where Z = sparse_T_mat * X + T_vec
+  time_keeper_->start_track("objectiveMatrix_Tmatrix");
   std::vector<Eigen::Triplet<double>> triplet_T_vec;
   Eigen::VectorXd T_vec = Eigen::VectorXd::Zero(N_x);
   const double offset = mpt_param_.optimization_center_offset;
@@ -1249,13 +1781,17 @@ MPTOptimizer::ObjectiveMatrix MPTOptimizer::calcObjectiveMatrix(
   }
   Eigen::SparseMatrix<double> sparse_T_mat(N_x, N_x);
   sparse_T_mat.setFromTriplets(triplet_T_vec.begin(), triplet_T_vec.end());
+  time_keeper_->end_track("objectiveMatrix_Tmatrix");
 
   // NOTE: min J(v) = min (v'Hv + v'g)
+  time_keeper_->start_track("objectiveMatrix_Hx");
   Eigen::MatrixXd H_x = Eigen::MatrixXd::Zero(N_x, N_x);
   H_x.triangularView<Eigen::Upper>() =
     Eigen::MatrixXd(sparse_T_mat.transpose() * val_mat.Q * sparse_T_mat);
   H_x.triangularView<Eigen::Lower>() = H_x.transpose();
+  time_keeper_->end_track("objectiveMatrix_Hx");
 
+  time_keeper_->start_track("objectiveMatrix_Hg");
   Eigen::MatrixXd H = Eigen::MatrixXd::Zero(N_v, N_v);
   H.block(0, 0, N_x, N_x) = H_x;
   H.block(N_x, N_x, N_u, N_u) = val_mat.R;
@@ -1263,6 +1799,12 @@ MPTOptimizer::ObjectiveMatrix MPTOptimizer::calcObjectiveMatrix(
   Eigen::VectorXd g = Eigen::VectorXd::Zero(N_v);
   g.segment(0, N_x) = T_vec.transpose() * val_mat.Q * sparse_T_mat;
   g.segment(N_x + N_u, N_s) = mpt_param_.soft_collision_free_weight * Eigen::VectorXd::Ones(N_s);
+  time_keeper_->end_track("objectiveMatrix_Hg");
+
+  time_keeper_->comment(
+    "N_ref=" + std::to_string(N_ref) + ", N_x=" + std::to_string(N_x) + ", N_u=" +
+    std::to_string(N_u) + ", N_s=" + std::to_string(N_s) + ", N_v=" + std::to_string(N_v) +
+    ", H=" + std::to_string(N_v) + "x" + std::to_string(N_v) + ", g=" + std::to_string(N_v));
 
   ObjectiveMatrix obj_matrix;
   obj_matrix.hessian = H;
@@ -1320,20 +1862,27 @@ MPTOptimizer::ConstraintMatrix MPTOptimizer::calcConstraintMatrix(
   }
 
   // NOTE: The following takes 1 [ms]
+  time_keeper_->start_track("constraintMatrix_initialization");
   Eigen::MatrixXd A = Eigen::MatrixXd::Zero(A_rows, N_v);
   Eigen::VectorXd lb = Eigen::VectorXd::Constant(A_rows, -autoware::osqp_interface::INF);
   Eigen::VectorXd ub = Eigen::VectorXd::Constant(A_rows, autoware::osqp_interface::INF);
+  time_keeper_->comment("Initialized A, lb, ub");
+  time_keeper_->end_track("constraintMatrix_initialization");
+
   size_t A_rows_end = 0;
 
   // 1. State equation
+  time_keeper_->start_track("constraintMatrix_stateEquation");
   A.block(0, 0, N_x, N_x) = Eigen::MatrixXd::Identity(N_x, N_x) - mpt_mat.A;
   A.block(0, N_x, N_x, N_u) = -mpt_mat.B;
   lb.segment(0, N_x) = mpt_mat.W;
   ub.segment(0, N_x) = mpt_mat.W;
   A_rows_end += N_x;
+  time_keeper_->end_track("constraintMatrix_stateEquation");
 
   // 2. collision free
   // CX = C(Bv + w) + C \in R^{N_ref, N_ref * D_x}
+  time_keeper_->start_track("constraintMatrix_collisionFree");
   for (size_t l_idx = 0; l_idx < N_collision_check; ++l_idx) {
     // create C := [cos(beta) | l cos(beta)]
     Eigen::SparseMatrix<double> C_sparse_mat(N_ref, N_x);
@@ -1401,9 +1950,13 @@ MPTOptimizer::ConstraintMatrix MPTOptimizer::calcConstraintMatrix(
       A_rows_end += A_blk_rows;
     }
   }
+  time_keeper_->end_track("constraintMatrix_collisionFree");
 
   // 3. fixed points constraint
   // X = B v + w where point is fixed
+  time_keeper_->start_track("constraintMatrix_fixedPoints");
+  time_keeper_->comment(
+    "[calcConstraintMatrix] Fixed points count: " + std::to_string(fixed_points_indices.size()));
   for (const size_t i : fixed_points_indices) {
     A.block(A_rows_end, D_x * i, D_x, D_x) = Eigen::MatrixXd::Identity(D_x, D_x);
 
@@ -1412,8 +1965,10 @@ MPTOptimizer::ConstraintMatrix MPTOptimizer::calcConstraintMatrix(
 
     A_rows_end += D_x;
   }
+  time_keeper_->end_track("constraintMatrix_fixedPoints");
 
   // 4. steer angle limit
+  time_keeper_->start_track("constraintMatrix_steerLimit");
   if (mpt_param_.steer_limit_constraint) {
     A.block(A_rows_end, N_x, N_u, N_u) = Eigen::MatrixXd::Identity(N_u, N_u);
 
@@ -1432,6 +1987,12 @@ MPTOptimizer::ConstraintMatrix MPTOptimizer::calcConstraintMatrix(
     // cppcheck-suppress unreadVariable
     A_rows_end += N_u;
   }
+  time_keeper_->end_track("constraintMatrix_steerLimit");
+
+  time_keeper_->comment(
+    "N_ref=" + std::to_string(N_ref) + ", N_col=" + std::to_string(N_collision_check) +
+    ", fixed=" + std::to_string(fixed_points_indices.size()) + ", A=" + std::to_string(A_rows) +
+    "x" + std::to_string(N_v) + ", rows_end=" + std::to_string(A_rows_end));
 
   return ConstraintMatrix{A, lb, ub};
 }
@@ -1690,16 +2251,16 @@ void MPTOptimizer::publishDebugTrajectories(
   // reference points
   const auto ref_traj = autoware::motion_utils::convertToTrajectory(
     trajectory_utils::convertToTrajectoryPoints(ref_points), header);
-  debug_ref_traj_pub_->publish(ref_traj);
+  debug_ref_traj_pub_(ref_traj);
 
   // fixed reference points
   const auto fixed_traj_points = extractFixedPoints(ref_points);
   const auto fixed_traj = autoware::motion_utils::convertToTrajectory(fixed_traj_points, header);
-  debug_fixed_traj_pub_->publish(fixed_traj);
+  debug_fixed_traj_pub_(fixed_traj);
 
   // mpt points
   const auto mpt_traj = autoware::motion_utils::convertToTrajectory(mpt_traj_points, header);
-  debug_mpt_traj_pub_->publish(mpt_traj);
+  debug_mpt_traj_pub_(mpt_traj);
 }
 
 std::vector<TrajectoryPoint> MPTOptimizer::extractFixedPoints(

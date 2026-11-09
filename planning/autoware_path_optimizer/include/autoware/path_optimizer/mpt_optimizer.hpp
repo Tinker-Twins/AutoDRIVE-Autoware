@@ -15,6 +15,7 @@
 #ifndef AUTOWARE__PATH_OPTIMIZER__MPT_OPTIMIZER_HPP_
 #define AUTOWARE__PATH_OPTIMIZER__MPT_OPTIMIZER_HPP_
 
+#include "acados_interface.hpp"
 #include "autoware/interpolation/linear_interpolation.hpp"
 #include "autoware/interpolation/spline_interpolation_points_2d.hpp"
 #include "autoware/osqp_interface/osqp_interface.hpp"
@@ -30,11 +31,21 @@
 #include <Eigen/Core>
 #include <Eigen/Sparse>
 
+#include <std_msgs/msg/float32_multi_array.hpp>
+#include <std_msgs/msg/multi_array_dimension.hpp>
+#include <std_msgs/msg/multi_array_layout.hpp>
+
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace autoware::agnocast_wrapper
+{
+class Node;
+}  // namespace autoware::agnocast_wrapper
 
 namespace autoware::path_optimizer
 {
@@ -177,6 +188,12 @@ public:
     const autoware::vehicle_info_utils::VehicleInfo & vehicle_info,
     const TrajectoryParam & traj_param, const std::shared_ptr<DebugData> debug_data_ptr,
     const std::shared_ptr<autoware_utils::TimeKeeper> time_keeper_);
+  MPTOptimizer(
+    autoware::agnocast_wrapper::Node * node, const bool enable_debug_info,
+    const EgoNearestParam ego_nearest_param,
+    const autoware::vehicle_info_utils::VehicleInfo & vehicle_info,
+    const TrajectoryParam & traj_param, const std::shared_ptr<DebugData> debug_data_ptr,
+    const std::shared_ptr<autoware_utils::TimeKeeper> time_keeper_);
 
   std::optional<std::vector<TrajectoryPoint>> optimizeTrajectory(const PlannerData & planner_data);
   std::optional<std::vector<TrajectoryPoint>> getPrevOptimizedTrajectoryPoints() const;
@@ -239,8 +256,8 @@ private:
 
   struct MPTParam
   {
-    explicit MPTParam(
-      rclcpp::Node * node, const autoware::vehicle_info_utils::VehicleInfo & vehicle_info);
+    template <typename NodeT>
+    explicit MPTParam(NodeT * node, const autoware::vehicle_info_utils::VehicleInfo & vehicle_info);
     MPTParam() = default;
     void onParam(const std::vector<rclcpp::Parameter> & parameters);
 
@@ -254,6 +271,11 @@ private:
     // common
     double delta_arc_length;
     int num_points;
+
+    bool use_acados;
+    // Toggle MPT-style acados road-bound circle constraints (lh/uh on h(x,p)).
+    // When false, we still widen lh/uh to effectively disable generated constraints.
+    bool use_acados_circle_constraints;
 
     // kinematics
     double optimization_center_offset;
@@ -309,9 +331,27 @@ private:
   };
 
   // publisher
-  rclcpp::Publisher<Trajectory>::SharedPtr debug_fixed_traj_pub_;
-  rclcpp::Publisher<Trajectory>::SharedPtr debug_ref_traj_pub_;
-  rclcpp::Publisher<Trajectory>::SharedPtr debug_mpt_traj_pub_;
+  using TrajectoryPublishFunc = std::function<void(const Trajectory &)>;
+  using Float32MultiArrayPublishFunc =
+    std::function<void(const std_msgs::msg::Float32MultiArray &)>;
+
+  TrajectoryPublishFunc debug_fixed_traj_pub_;
+  TrajectoryPublishFunc debug_ref_traj_pub_;
+  TrajectoryPublishFunc debug_mpt_traj_pub_;
+  TrajectoryPublishFunc debug_acados_mpt_traj_pub_;
+
+  // Add new publishers for spline coefficients and curvatures
+  Float32MultiArrayPublishFunc debug_optimised_steering_pub_;
+  Float32MultiArrayPublishFunc debug_acados_optimised_steering_pub_;
+  Float32MultiArrayPublishFunc debug_optimised_states_pub_;
+  Float32MultiArrayPublishFunc debug_acados_optimised_states_pub_;
+  Float32MultiArrayPublishFunc debug_ref_steering_pub_;
+
+  template <typename NodeT>
+  void setUpPublishers(NodeT * node);
+
+  template <typename NodeT>
+  void initializeCommon(NodeT * node);
 
   // argument
   bool enable_debug_info_;
@@ -325,6 +365,7 @@ private:
 
   StateEquationGenerator state_equation_generator_;
   std::unique_ptr<autoware::osqp_interface::OSQPInterface> osqp_solver_ptr_;
+  AcadosInterface acados_interface_{20, 1e-6};
 
   const double osqp_epsilon_ = 1.0e-3;
 
@@ -341,8 +382,9 @@ private:
 
   void updateVehicleCircles();
 
-  std::vector<ReferencePoint> calcReferencePoints(
-    const PlannerData & planner_data, const std::vector<TrajectoryPoint> & smoothed_points) const;
+  std::pair<std::vector<ReferencePoint>, autoware::interpolation::SplineInterpolationPoints2d>
+  calcReferencePoints(
+    const PlannerData & planner_data, const std::vector<TrajectoryPoint> & smoothed_points);
   void updateCurvature(
     std::vector<ReferencePoint> & ref_points,
     const autoware::interpolation::SplineInterpolationPoints2d & ref_points_spline) const;
@@ -400,6 +442,44 @@ private:
   void publishDebugTrajectories(
     const std_msgs::msg::Header & header, const std::vector<ReferencePoint> & ref_points,
     const std::vector<TrajectoryPoint> & mpt_traj_points) const;
+
+  // Helper method to build parameters for Acados solver
+  std::array<double, NP> buildParameters(
+    const std::vector<double> & knots, const std::vector<double> & curvatures) const;
+
+  // Set parameters on the AcadosInterface for all stages
+  void setParametersToSolver(
+    const std::array<double, NP> & parameters, const std::vector<ReferencePoint> & ref_points,
+    const double s0);
+
+  // Convert Acados solution to trajectory points
+  std::optional<std::vector<TrajectoryPoint>> convertAcadosSolutionToTrajectory(
+    std::vector<ReferencePoint> & ref_points, const AcadosSolution & acados_solution) const;
+
+  AcadosSolution runAcadosMPT(
+    const std::vector<ReferencePoint> & ref_points,
+    autoware::interpolation::SplineInterpolationPoints2d & ref_points_spline,
+    const geometry_msgs::msg::Pose & ego_pose);
+
+  void updateDebugDataAndPublishAcadosSteering(
+    const AcadosSolution & acados_result, const std::vector<ReferencePoint> & ref_points,
+    const std::vector<TrajectoryPoint> & acados_traj_points);
+
+  void publishAcadosStates(const AcadosSolution & acados_result) const;
+
+  void publishOptimizedSteering(const Eigen::VectorXd & optimized_variables) const;
+  void publishOptimizedStates(const Eigen::VectorXd & states, const size_t N) const;
+
+  void publishAcadosTrajectory(
+    const std::vector<TrajectoryPoint> & acados_traj_points,
+    const std_msgs::msg::Header & header) const;
+
+  void publishReferenceTrajectory(
+    const std::vector<ReferencePoint> & ref_points, const std_msgs::msg::Header & header) const;
+
+  void publishReferenceSteeringAngles(
+    const autoware::interpolation::SplineInterpolationPoints2d & ref_points_spline) const;
+
   std::vector<TrajectoryPoint> extractFixedPoints(
     const std::vector<ReferencePoint> & ref_points) const;
 

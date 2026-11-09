@@ -16,6 +16,7 @@
 #include "autoware/planning_validator_trajectory_checker/utils.hpp"
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
+#include <autoware/agnocast_wrapper/node.hpp>
 #include <autoware/planning_validator/types.hpp>
 #include <autoware/planning_validator_test_utils/planning_validator_test_utils.hpp>
 #include <autoware/planning_validator_test_utils/test_parameters.hpp>
@@ -58,7 +59,7 @@ protected:
          "/config/test_vehicle_info.param.yaml"});
     options.append_parameter_override("trajectory_checker.interval.threshold", THRESHOLD_INTERVAL);
     options.append_parameter_override("default_handling_type", DEFAULT_HANDLING_TYPE);
-    node_ = std::make_shared<rclcpp::Node>("test_node", options);
+    node_ = std::make_shared<autoware::agnocast_wrapper::Node>("test_node", options);
     context_ = std::make_shared<PlanningValidatorContext>(node_.get());
     trajectory_checker_ = std::make_shared<TrajectoryChecker>();
     trajectory_checker_->init(*node_, "trajectory_checker", context_);
@@ -71,7 +72,7 @@ protected:
     context_.reset();
   }
 
-  rclcpp::Node::SharedPtr node_;
+  std::shared_ptr<autoware::agnocast_wrapper::Node> node_;
   std::shared_ptr<TrajectoryChecker> trajectory_checker_;
   std::shared_ptr<PlanningValidatorContext> context_;
 
@@ -81,11 +82,12 @@ public:
     context_->data->set_current_trajectory(std::make_shared<Trajectory>(trajectory));
   }
 
-  void set_ego_pose(const geometry_msgs::msg::Pose & pose)
+  void set_ego_pose(const geometry_msgs::msg::Pose & pose, const double ego_speed)
   {
     nav_msgs::msg::Odometry odom;
     odom.header.stamp = rclcpp::Clock{RCL_ROS_TIME}.now();
     odom.pose.pose = pose;
+    odom.twist.twist.linear.x = ego_speed;
     context_->data->current_kinematics = std::make_shared<nav_msgs::msg::Odometry>(odom);
   }
 
@@ -387,7 +389,7 @@ TEST_F(TestTrajectoryChecker, checkTrajectoryShiftFunction)
 
   const auto ego_pose =
     autoware_utils::calc_offset_pose(base_traj.points.front().pose, 2.5, 0.0, 0.0, 0.0);
-  set_ego_pose(ego_pose);
+  set_ego_pose(ego_pose, 1.0);
 
   // valid case
   {
